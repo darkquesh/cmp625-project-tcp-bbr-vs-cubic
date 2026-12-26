@@ -1,0 +1,118 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=0.6in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    urlcolor=blue,
+    citecolor=black
+}
+
+\pagestyle{plain}
+\setlist{nosep}
+\setlength{\parskip}{3pt}
+
+\begin{document}
+
+\begin{center}
+    {\LARGE \textbf{CMP625 Project Proposal}} \\[0.35em]
+    {\large \textbf{Coexistence and Fairness of TCP BBRv1 and CUBIC over Dynamic LEO Satellite Links: A Queue Management Study}} \\[0.5em]
+    \textbf{Course:} Computer Networks and Open Systems \quad $\vert$ \quad \textbf{Term:} Fall 2026 \quad $\vert$ \quad \textbf{Author:} Eren Karada\u{g}
+\end{center}
+
+\vspace{-0.4em}
+\noindent\rule{\textwidth}{0.8pt}
+
+\section*{1. Abstract \& Motivation}
+Low Earth Orbit (LEO) satellite constellations (e.g., Starlink, 3GPP 5G NTN) deliver broadband access at substantially lower propagation delays than geostationary systems, yet orbital motion, periodic beam handovers/reconfigurations ($\approx 15\text{ s}$ cadence~\cite{mohan2024starlink}), and weather attenuation induce non-congestive RTT variation and transient packet loss.
+
+\noindent Meanwhile, mainstream TCP endpoints deploy conflicting congestion controllers. Loss-based \textbf{TCP CUBIC}~\cite{rfc9438} cuts its window on packet drops, whereas model-based \textbf{TCP BBRv1}~\cite{cardwell2017bbr} (the mainline Linux \texttt{tcp\_bbr} module) paces traffic using estimated bottleneck bandwidth and minimum RTT over a $10\text{ s}$ window. Prior work shows that coexistence outcomes depend strongly on buffer depth: BBRv1 aggressively starves CUBIC in shallow buffers ($<1\times\text{BDP}$) and under random loss, whereas CUBIC can fill deep buffers ($>2\times\text{BDP}$) and disadvantage BBRv1~\cite{hock2017bbr,ware2019bbr}. Under dynamic LEO delays, downward RTT dips pull BBRv1's \texttt{min\_rtt} too low and upward handover steps leave the prior low estimate stale for up to $10\text{ s}$ (both underestimating BDP), while persistent queues across \texttt{ProbeRTT} inflate it. This project evaluates whether router-side, flow-isolating Active Queue Management (\textbf{FQ-CoDel}~\cite{rfc8290} and \textbf{CAKE}~\cite{hoiland2018cake}) restores fairness and contains bufferbloat without modifying endpoint stacks—and identifies where non-congestive loss makes endpoint limits insurmountable by AQM alone.
+
+\section*{2. Research Questions}
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Starvation \& Factor Isolation:} How severely do TCP BBRv1 and CUBIC starve one another across shallow, BDP-sized, and deep Drop-Tail buffers, and how much of that imbalance is driven by delay dynamics versus random packet loss?
+    \item \textbf{Bufferbloat under Dynamic Delay:} How strongly do oversized Drop-Tail queues inflate excess tail latency ($\Delta\text{RTT}$) for concurrent interactive probe traffic compared with BDP-scaled queues?
+    \item \textbf{Limits of Queue-Side Mitigation:} To what extent can \textbf{FQ-CoDel} and \textbf{CAKE} restore fairness ($J \to 1.0$) and protect interactive traffic under moderate BDP ($\approx 219\text{ KB}$) and time-varying RTT—both when default timing constants ($100\text{ ms}$) mismatch link RTT and when random loss caps CUBIC's throughput independently of queue isolation?
+\end{enumerate}
+
+\section*{3. Methodology \& Experimental Setup}
+\noindent\textbf{Emulation Framework:} Experiments run in a privileged \textbf{Mininet} container sharing the host Linux kernel (kernel version recorded via \texttt{uname -r} for reproducibility), using \texttt{tcp\_cubic} and \texttt{tcp\_bbr} (BBRv1), \texttt{tc} qdiscs (\texttt{htb}, \texttt{bfifo}, \texttt{fq\_codel}, \texttt{cake}, \texttt{netem}), and Linux default \texttt{net.ipv4.tcp\_ecn=2}. NIC offloading (\texttt{tso}, \texttt{gso}, \texttt{gro}) is disabled on all \texttt{veth} interfaces via \texttt{ethtool -K} so \texttt{netem} drops individual MSS segments rather than $64\text{ KB}$ super-packets.
+
+\vspace{0.25em}
+\noindent\textbf{Network Topology \& Qdisc Separation:} Shaping/AQM is placed on \texttt{S1}$\to$\texttt{S2} egress, strictly separated from \texttt{netem} propagation emulation on \texttt{S2}$\to$\{\texttt{H4},\texttt{H5}\} (and reverse delay on \texttt{S2}$\to$\texttt{S1} for symmetric $35\text{ ms}$ baseline RTT). Separating them prevents \texttt{netem}'s internal buffer from hiding queuing delay from CoDel/CAKE. Sender \texttt{TCP\_INFO} and router \texttt{tc -s qdisc} telemetry are logged out-of-band to host files rather than across the bottleneck.
+{\small
+\begin{verbatim}
+[H1: CUBIC] \   (Shaping + AQM/FIFO)     (netem: delay/loss)    / [H4: Sink]
+             [S1] ================== [S2] ----------------------
+[H2: BBRv1] /  50 Mbps, queue policy   17.5 ms sym., 0.02/0.5%  \ [H5: Echo]
+[H3: Probe]-/
+\end{verbatim}
+}
+
+\noindent\textbf{Channel Modeling Note:} Per-packet i.i.d.\ Gaussian jitter ($35 \pm 15\text{ ms}$) in \texttt{netem} causes severe \texttt{rbtree} packet reordering (inter-packet gap at $50\text{ Mbps}$ is $0.24\text{ ms}$) and $\approx 1\%$ zero-truncation. Instead, dynamic LEO delay is driven via scheduled \texttt{tc qdisc change} updates: $17.5\text{ ms}$ symmetric one-way baseline ($35\text{ ms}$ RTT, $\text{BDP} = 50\text{ Mbps} \times 35\text{ ms} \approx 219\text{ KB} \approx 146$ packets at $1500\text{ B}$ MTU), a smooth $\pm 5\text{ ms}$ orbital sinusoid ($60\text{ s}$ period), and $\pm 7.5\text{ ms}$ per-direction handover steps ($\pm 15\text{ ms}$ RTT) every $15\text{ s}$. Random loss is applied on the forward data path only and unconfounded from delay: $0.02\%$ stays below CUBIC's Mathis ceiling ($\approx 0.026\%$ for $25\text{ Mbps}$ at $35\text{ ms}$ RTT, $1448\text{ B}$ MSS), whereas $0.5\%$ represents a harsh-weather stress case capping CUBIC at $\approx 5.7\text{ Mbps}$ regardless of AQM.
+
+\vspace{0.25em}
+\noindent\textbf{Experimental Matrix:}
+\begin{center}
+\small
+\begin{tabular}{@{}p{2.2cm}p{3.3cm}p{11.2cm}@{}}
+\toprule
+\textbf{Parameter} & \textbf{Configurations} & \textbf{Emulation Mechanism} \\ \midrule
+\textbf{Channel} & 5 unconfounded profiles & (1) Static clean ($35\text{ ms}$ RTT, $0\%$ loss); (2) Delay-only (drift + $15\text{ s}$ steps); (3) Loss-only ($0.02\%$); (4) Delay + $0.02\%$ loss; (5) Delay + $0.5\%$ loss \\
+\textbf{Queue Policy} & 3 Drop-Tail + 2 AQM & \texttt{bfifo} at $0.5\times$ BDP ($109\text{ KB}$) and $1\times$ BDP ($219\text{ KB}$); oversized $1000\text{-pkt}$ \texttt{pfifo} ($\approx 1.5\text{ MB}$, $240\text{ ms}$ drain / $\approx 6.9\times$ BDP); \texttt{htb}+\textbf{FQ-CoDel} (default $5/100\text{ ms}$); \textbf{CAKE} (\texttt{bandwidth 50mbit flows}, default \texttt{rtt 100ms}) \\
+\textbf{Traffic} & 3 bulk pairs + probe & Homogeneous (\texttt{CUBIC+CUBIC}, \texttt{BBRv1+BBRv1}) and heterogeneous (\texttt{CUBIC+BBRv1}) via \texttt{iperf3}, each with a concurrent $20\text{ Hz}$ UDP/ICMP probe (\texttt{H3}$\to$\texttt{H5}) \\
+\bottomrule
+\end{tabular}
+\end{center}
+\noindent\textbf{Run Protocol:} $75$ primary configurations ($5 \times 5 \times 3$), $60\text{ s}$ each (covering $4$ handover cycles and $\ge 5$ \texttt{ProbeRTT} intervals), repeated $3\times$ with fixed RNG seeds ($\approx 3.75\text{ h}$ automated sweep). Profiles (1)--(4) cleanly isolate delay versus loss, while (5) serves as the harsh-weather stress case. Two targeted subsets on \texttt{CUBIC+BBRv1} test (a) staggered flow arrival (Flow~2 joins at $t = 20\text{ s}$) for convergence rate and (b) CAKE RTT tuning (\texttt{rtt 35ms} vs.\ default \texttt{100ms}) plus \texttt{triple-isolate} vs.\ \texttt{flows}.
+
+\section*{4. Evaluation Metrics}
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{Jain's Fairness Index ($J$) \& Flow Share:} Computed over steady-state mean goodput of the $n=2$ bulk flows (excluding \texttt{H3}'s probe). Because $J \in [0.5, 1.0]$ compresses imbalance for $n=2$ (an $80/20$ split still gives $J \approx 0.74$), per-flow throughput share (\%) is always reported alongside $J$:
+    \begin{equation*}
+        J(x_1, x_2, \dots, x_n) = \frac{\left(\sum_{i=1}^{n} x_i\right)^2}{n \sum_{i=1}^{n} x_i^2}, \quad J \in \left[\frac{1}{n}, 1.0\right]
+    \end{equation*}
+    \item \textbf{Convergence Time:} In staggered-start runs, elapsed time after Flow~2 joins until a rolling $2\text{ s}$ $J$ remains within $0.05$ of its steady-state value.
+    \item \textbf{Excess Queuing Delay ($\Delta\text{RTT}$):} Mean, p95, and p99 $\Delta\text{RTT}$ relative to the unloaded baseline under the identical delay schedule, captured via $20\text{ Hz}$ UDP/ICMP probes ($1200$ samples/run to stabilize p99). Because FQ-CoDel and CAKE prioritize sparse flows, bulk-flow RTT (\texttt{TCP\_INFO}) and router backlog (\texttt{tc -s qdisc}) are also logged.
+    \item \textbf{Link Utilization \& Retransmission Rate:} Aggregate goodput relative to $50\text{ Mbps}$ (noting the $\approx 95\text{--}96\%$ TCP/IP/Ethernet ceiling), and retransmitted/total segments (\texttt{iperf3}/\texttt{TCP\_INFO}) with \texttt{DSACK}/reordering counters to separate true loss from spurious retransmissions.
+\end{itemize}
+
+\section*{5. Key Objectives}
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Build a Reproducible Mininet LEO Testbed:} Implement the decoupled shaping/\texttt{netem} dumbbell topology with offload control, parametric \texttt{bfifo}/AQM switching, and deterministic orbital-drift plus $15\text{ s}$ handover delay schedules.
+    \item \textbf{Isolate BBRv1 vs.\ CUBIC Starvation Drivers:} Quantify steady-state share, $J$, and staggered-join convergence across shallow ($0.5\times$), BDP ($1\times$), and deep ($1000\text{-pkt}$) Drop-Tail buffers while separating delay variation from random loss.
+    \item \textbf{Characterize Bufferbloat via $\Delta\text{RTT}$:} Measure mean, p95, and p99 excess tail latency for both interactive probes and bulk TCP flows across unmanaged buffer sizes.
+    \item \textbf{Benchmark FQ-CoDel and CAKE:} Evaluate router-side fairness restoration, sparse-flow protection, and sensitivity to RTT-parameter tuning (\texttt{100ms} vs.\ \texttt{35ms}) and loss ceilings ($0.02\%$ vs.\ $0.5\%$).
+    \item \textbf{Deliver an Automated Evaluation Pipeline:} Package the workflow as a modular Python package/script handling Mininet lifecycle, parameter sweeps, CSV/JSON export, and publication-ready CDF and time-series plots.
+\end{enumerate}
+
+\section*{6. Expected Deliverables}
+\begin{itemize}[leftmargin=1.5em]
+    \item Modular Python/Mininet harness with environment manifest (kernel check, offload disable script, fixed RNG seeds).
+    \item Structured CSV datasets covering throughput shares, convergence metrics, $\Delta\text{RTT}$/bulk RTT time series, queue backlogs, and retransmission/reordering counters.
+    \item Final report with $\Delta\text{RTT}$ CDFs, fairness heatmaps, and evidence-backed queue-sizing and AQM recommendations.
+\end{itemize}
+
+\section*{7. References}
+\begingroup
+\footnotesize
+\renewcommand{\section}[2]{}
+\begin{thebibliography}{9}
+    \setlength{\itemsep}{1.5pt}
+    \bibitem{cardwell2017bbr} N.~Cardwell, Y.~Cheng, C.~S.~Gunn, S.~H.~Yeganeh, and V.~Jacobson, ``BBR: Congestion-Based Congestion Control,'' \textit{Commun.\ ACM}, vol.~60, no.~2, Feb.\ 2017, doi:10.1145/3009824.
+    \bibitem{rfc9438} L.~Xu, S.~Ha, I.~Rhee, V.~Goel, and L.~Eggert (Ed.), ``CUBIC for Fast and Long-Distance Networks,'' IETF RFC~9438, Aug.\ 2023.
+    \bibitem{hock2017bbr} M.~Hock, R.~Bless, and M.~Zitterbart, ``Experimental Evaluation of BBR Congestion Control,'' in \textit{Proc.\ IEEE ICNP}, 2017.
+    \bibitem{ware2019bbr} R.~Ware, M.~K.~Mukerjee, S.~Seshan, and J.~Sherry, ``Modeling BBR's Interactions with Loss-Based Congestion Control,'' in \textit{Proc.\ ACM IMC}, 2019.
+    \bibitem{rfc8290} T.~H\o{}iland-J\o{}rgensen, P.~McKenney, D.~Taht, J.~Gettys, and E.~Dumazet, ``The Flow Queue CoDel Packet Scheduler and Active Queue Management Algorithm,'' IETF RFC~8290, Jan.\ 2018.
+    \bibitem{hoiland2018cake} T.~H\o{}iland-J\o{}rgensen, D.~T\"aht, and J.~Morton, ``Piece of CAKE: A Comprehensive Queue Management Solution for Home Gateways,'' in \textit{Proc.\ IEEE LANMAN}, 2018.
+    \bibitem{mohan2024starlink} N.~Mohan, A.~E.~Ferguson, H.~Cech, R.~Bose, P.~R.~Renatin, M.~K.~Marina, and J.~Ott, ``A Multifaceted Look at Starlink Performance,'' in \textit{Proc.\ ACM Web Conference (WWW)}, 2024.
+\end{thebibliography}
+\endgroup
+
+\end{document}
