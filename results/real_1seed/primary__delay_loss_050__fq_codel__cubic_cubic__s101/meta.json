@@ -1,0 +1,34 @@
+{
+  "exp_id": "primary__delay_loss_050__fq_codel__cubic_cubic__s101",
+  "suite": "primary",
+  "channel": {
+    "name": "delay_loss_050",
+    "dynamic_delay": true,
+    "loss_pct": 0.5,
+    "description": "Orbital drift + 15 s steps, 0.5% harsh-weather loss"
+  },
+  "queue": {
+    "name": "fq_codel",
+    "kind": "fq_codel",
+    "limit_bytes": null,
+    "limit_pkts": null,
+    "codel_target_ms": 5,
+    "codel_interval_ms": 100,
+    "cake_rtt_ms": null,
+    "cake_isolation": null,
+    "description": "HTB + FQ-CoDel (default target=5ms, interval=100ms)"
+  },
+  "traffic": {
+    "name": "cubic_cubic",
+    "cc_flow1": "cubic",
+    "cc_flow2": "cubic",
+    "description": "Homogeneous CUBIC + CUBIC"
+  },
+  "seed": 101,
+  "duration_s": 60,
+  "stagger_s": 0.0,
+  "probe_hz": 20.0,
+  "rate_mbps": 50.0,
+  "completed_utc": "2026-12-27T14:43:35.608546+00:00",
+  "probe_summary": "{\"sent\": 1200, \"received\": 1195, \"lost\": 5, \"loss_pct\": 0.4167}"
+}

@@ -1,0 +1,34 @@
+{
+  "exp_id": "primary__delay_only__bfifo_half_bdp__bbr_bbr__s101",
+  "suite": "primary",
+  "channel": {
+    "name": "delay_only",
+    "dynamic_delay": true,
+    "loss_pct": 0.0,
+    "description": "Orbital drift + 15 s handover steps, 0% loss"
+  },
+  "queue": {
+    "name": "bfifo_half_bdp",
+    "kind": "bfifo",
+    "limit_bytes": 109375,
+    "limit_pkts": null,
+    "codel_target_ms": null,
+    "codel_interval_ms": null,
+    "cake_rtt_ms": null,
+    "cake_isolation": null,
+    "description": "Drop-Tail bfifo 0.5x BDP (109 KB)"
+  },
+  "traffic": {
+    "name": "bbr_bbr",
+    "cc_flow1": "bbr",
+    "cc_flow2": "bbr",
+    "description": "Homogeneous BBRv1 + BBRv1"
+  },
+  "seed": 101,
+  "duration_s": 60,
+  "stagger_s": 0.0,
+  "probe_hz": 20.0,
+  "rate_mbps": 50.0,
+  "completed_utc": "2026-12-27T13:58:28.764430+00:00",
+  "probe_summary": "{\"sent\": 1200, \"received\": 1200, \"lost\": 0, \"loss_pct\": 0.0}"
+}

@@ -1,0 +1,34 @@
+{
+  "exp_id": "staggered__static_clean__bfifo_1bdp__cubic_bbr__s101",
+  "suite": "staggered",
+  "channel": {
+    "name": "static_clean",
+    "dynamic_delay": false,
+    "loss_pct": 0.0,
+    "description": "Static 35 ms RTT, 0% loss"
+  },
+  "queue": {
+    "name": "bfifo_1bdp",
+    "kind": "bfifo",
+    "limit_bytes": 218750,
+    "limit_pkts": null,
+    "codel_target_ms": null,
+    "codel_interval_ms": null,
+    "cake_rtt_ms": null,
+    "cake_isolation": null,
+    "description": "Drop-Tail bfifo 1x BDP (219 KB)"
+  },
+  "traffic": {
+    "name": "cubic_bbr",
+    "cc_flow1": "cubic",
+    "cc_flow2": "bbr",
+    "description": "Heterogeneous CUBIC + BBRv1"
+  },
+  "seed": 101,
+  "duration_s": 60,
+  "stagger_s": 20.0,
+  "probe_hz": 20.0,
+  "rate_mbps": 50.0,
+  "completed_utc": "2026-12-27T13:30:39.873011+00:00",
+  "probe_summary": "{\"sent\": 1200, \"received\": 1200, \"lost\": 0, \"loss_pct\": 0.0}"
+}

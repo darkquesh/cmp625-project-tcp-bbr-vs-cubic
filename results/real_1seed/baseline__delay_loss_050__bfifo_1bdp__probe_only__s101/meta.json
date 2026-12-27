@@ -1,0 +1,29 @@
+{
+  "exp_id": "baseline__delay_loss_050__bfifo_1bdp__probe_only__s101",
+  "suite": "baseline",
+  "channel": {
+    "name": "delay_loss_050",
+    "dynamic_delay": true,
+    "loss_pct": 0.5,
+    "description": "Orbital drift + 15 s steps, 0.5% harsh-weather loss"
+  },
+  "queue": {
+    "name": "bfifo_1bdp",
+    "kind": "bfifo",
+    "limit_bytes": 218750,
+    "limit_pkts": null,
+    "codel_target_ms": null,
+    "codel_interval_ms": null,
+    "cake_rtt_ms": null,
+    "cake_isolation": null,
+    "description": "Drop-Tail bfifo 1x BDP (219 KB)"
+  },
+  "traffic": null,
+  "seed": 101,
+  "duration_s": 60,
+  "stagger_s": 0.0,
+  "probe_hz": 20.0,
+  "rate_mbps": 50.0,
+  "completed_utc": "2026-12-27T13:16:17.109544+00:00",
+  "probe_summary": "{\"sent\": 1200, \"received\": 1195, \"lost\": 5, \"loss_pct\": 0.4167}"
+}

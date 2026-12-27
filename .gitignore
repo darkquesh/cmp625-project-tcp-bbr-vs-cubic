@@ -27,9 +27,10 @@ __pycache__/
 venv/
 
 ### Experiment outputs
-# Ignore large/generated sweeps & dry-run plans, but keep the verified WSL2 smoke test
+# Ignore large/generated sweeps & dry-run plans, but keep verified WSL2 datasets
 results/*
 !results/wsl_smoke/
+!results/real_1seed/
 
 ### Impeccable runtime artifacts
 # Keep durable project files (.impeccable/surfaces/, config.json, design.json) tracked
