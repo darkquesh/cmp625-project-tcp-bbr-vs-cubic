@@ -9,6 +9,7 @@
 *.fls
 *.fdb_latexmk
 *.synctex.gz
+*.xdv
 
 # Bibliography
 *.bbl
@@ -16,15 +17,40 @@
 *.bcf
 *.run.xml
 
-### Windows
-# Windows thumbnail cache files
+### Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+### Experiment outputs
+# Ignore large/generated sweeps & dry-run plans, but keep the verified WSL2 smoke test
+results/*
+!results/wsl_smoke/
+
+### Impeccable runtime artifacts
+# Keep durable project files (.impeccable/surfaces/, config.json, design.json) tracked
+.impeccable/mocks/
+.impeccable/questions/
+.impeccable/reference/
+.impeccable/review/
+.impeccable/build/
+.impeccable/hook.cache.json
+.impeccable/config.local.json
+
+### OS & Editors
+# Windows
 Thumbs.db
-
-# Folder config file
 [Dd]esktop.ini
-
-# Recycle Bin used on file shares
 $RECYCLE.BIN/
-
-# Windows shortcuts
 *.lnk
+
+# macOS
+.DS_Store
+
+# Editors
+.vscode/
+.idea/

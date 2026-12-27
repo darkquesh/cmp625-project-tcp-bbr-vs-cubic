@@ -1,0 +1,11 @@
+{
+  "timestamp_utc": "2026-12-26T17:00:34.862796+00:00",
+  "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+  "uname_r": "6.18.58.1-microsoft-standard-WSL2",
+  "python": "3.14.4",
+  "tc_version": "tc utility, iproute2-6.19.0, libbpf 1.6.3",
+  "iperf3_version": "iperf 3.20 (cJSON 1.7.15)",
+  "tcp_available_congestion_control": "reno cubic bbr",
+  "tcp_ecn": "2",
+  "netem_seed_support": true
+}

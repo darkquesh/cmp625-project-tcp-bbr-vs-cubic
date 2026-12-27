@@ -1,0 +1,429 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage{hyperref}
+\usepackage{tikz}
+\usepackage{pgfplots}
+
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\pgfplotsset{compat=1.18}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    citecolor=black,
+    urlcolor=blue
+}
+
+\begin{document}
+
+\title{Coexistence and Fairness of TCP BBRv1 and CUBIC over Dynamic LEO Satellite Links: A Queue Management Study}
+
+\author{
+\IEEEauthorblockN{Eren Karada\u{g}}
+\IEEEauthorblockA{Department of Computer Engineering\\
+CMP625: Computer Networks and Open Systems (Fall 2026)\\
+Final Project Report}
+}
+
+\maketitle
+
+\begin{abstract}
+Low Earth Orbit (LEO) satellite links offer much lower latency than geostationary satellites, yet orbital motion, periodic beam handovers ($\approx 15$\,s), and weather attenuation cause frequent delay shifts and random packet loss. On these links, loss-based TCP CUBIC and model-based TCP BBRv1 often compete unfairly. This project builds a reproducible Mininet and Linux Traffic Control (\texttt{tc}) testbed---plus an interactive browser visualizer---to test whether flow-isolating Active Queue Management (FQ-CoDel and CAKE) restores fairness and reduces bufferbloat without changing endpoint software. Our design separates queue management (\texttt{s1-eth1}) from propagation delay and loss (\texttt{netem} on \texttt{S2}), replaces reordering-prone per-packet jitter with a smooth orbital-plus-handover schedule, and isolates delay from loss ($0\%$, $0.02\%$, and $0.5\%$). All 15 unit tests and the 375-run dry-run plan pass. In a 15\,s WSL2 Linux smoke test with \texttt{FQ-CoDel} at $0.02\%$ loss, CUBIC and BBRv1 shared the link fairly ($23.32$ vs.\ $24.08$\,Mbps, $J = 0.9997$, $94.79\%$ utilization) with zero reordering and $0.39$\,ms mean probe queuing delay, while revealing BBRv1 \texttt{min\_rtt} pinning and an \texttt{iperf3} control-socket logging issue. The full 375-run sweep remains pending execution.
+\end{abstract}
+
+\begin{IEEEkeywords}
+TCP BBRv1, TCP CUBIC, LEO satellite networks, Active Queue Management, FQ-CoDel, CAKE, bufferbloat, Mininet, Linux traffic control.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Low Earth Orbit (LEO) broadband mega-constellations (such as Starlink and 3GPP 5G Non-Terrestrial Networks) deliver multi-megabit connectivity at roughly 25--50\,ms round-trip time (RTT), a dramatic improvement over traditional geostationary (GEO) satellites operating near 600\,ms RTT. However, unlike static terrestrial fiber, LEO links move continuously overhead. Changing slant ranges cause smooth propagation-delay drift; centrally scheduled beam handovers and network reconfigurations introduce abrupt RTT step jumps roughly every 15\,s~\cite{mohan2024starlink}; and rain, cloud cover, sun-fade, and low elevation angles trigger transient, non-congestive packet drops.
+
+At the same time, Internet hosts primarily run two incompatible congestion-control algorithms. Traditional \textbf{TCP CUBIC}~\cite{rfc9438} treats packet loss as its primary congestion indicator, halving (or scaling down by $\beta = 0.7$) its congestion window when drops occur. Google's \textbf{TCP BBRv1}~\cite{cardwell2017bbr}, shipped in the mainline Linux kernel as \texttt{tcp\_bbr}, builds an explicit path model from maximum delivery rate (\emph{BtlBw}) and minimum RTT (\texttt{min\_rtt}) over a 10\,s window while largely ignoring isolated packet loss. When these flows share a bottleneck buffer, coexistence depends sharply on queue depth~\cite{hock2017bbr,ware2019bbr}: BBRv1 crowds out CUBIC in shallow queues ($< 1\times\text{BDP}$), whereas CUBIC can fill oversized Drop-Tail queues ($> 2\times\text{BDP}$) and compress BBRv1 while inducing severe bufferbloat.
+
+This project addresses three research questions (RQs):
+\begin{itemize}
+    \item \textbf{RQ1 (Starvation \& Factor Isolation):} How severely do TCP BBRv1 and CUBIC starve one another across shallow ($0.5\times\text{BDP}$), pipe-sized ($1\times\text{BDP}$), and oversized ($1000\text{-pkt}$) Drop-Tail buffers, and how much imbalance stems from dynamic delay versus random packet loss?
+    \item \textbf{RQ2 (Bufferbloat under Dynamic Delay):} How severely do oversized Drop-Tail queues inflate excess tail latency ($\Delta\text{RTT}$) for concurrent interactive probes compared with BDP-scaled queues?
+    \item \textbf{RQ3 (Limits of Queue-Side Mitigation):} To what extent can flow-isolating Active Queue Management (\textbf{FQ-CoDel}~\cite{rfc8290} and \textbf{CAKE}~\cite{hoiland2018cake}) restore fairness ($J \to 1.0$) and protect interactive traffic under moderate BDP ($\approx 219$\,KB) and time-varying RTT, including when default 100\,ms AQM timers mismatch link RTT and when random loss caps CUBIC independently of queue isolation?
+\end{itemize}
+
+The main contributions delivered in this project are:
+\begin{enumerate}
+    \item A decoupled, reproducible Python/Mininet testbed that prevents \texttt{tc-netem} buffering, packet reordering, NIC offloading bursts, and in-band logging from corrupting AQM measurements.
+    \item An unconfounded 5-profile experimental matrix and analytical Mathis ceiling analysis linking loss rate, queue sizing, and achievable fairness.
+    \item A zero-build interactive browser visualizer (\emph{Star Atlas}) supporting both clearly labeled modeled simulation and drag-and-drop inspection of real Mininet CSV/JSON logs.
+    \item Real Linux kernel verification on WSL2 (kernel \texttt{6.18.58.1}) validating the full pipeline end-to-end and uncovering concrete telemetry behaviors (\texttt{min\_rtt} pinning, sparse-flow priority bias, and \texttt{iperf3} control-socket contamination).
+\end{enumerate}
+
+\section{Background and Related Work}
+
+\subsection{Three Families of Congestion Control}
+Modern transport congestion-control algorithms fall into three broad families:
+\begin{enumerate}
+    \item \textbf{Loss-based} (e.g., Reno, TCP CUBIC~\cite{rfc9438}): Designed for wired, nearly lossless networks where drops reliably signal buffer overflow. Under Wi-Fi interference, cellular handovers, or satellite weather attenuation, random drops are misinterpreted as congestion, collapsing throughput.
+    \item \textbf{Model-based / rate-based} (e.g., TCP BBR~\cite{cardwell2017bbr}): Continuously tracks bottleneck delivery rate and propagation delay, pacing packets to that measured model. Loss is treated as secondary to the model; in particular, mainline Linux \textbf{BBRv1} ignores isolated single-packet drops (unlike later out-of-tree BBRv2/v3 revisions).
+    \item \textbf{Delay-based} (e.g., Vegas, FAST TCP, LEDBAT, Copa; hybrid: Compound TCP): Interprets rising RTT as early queue buildup and throttles back \emph{before} drops occur. While delay-based algorithms achieve low latency alone, they historically lose throughput when competing against loss-based flows in shared FIFO buffers.
+\end{enumerate}
+
+\subsection{CUBIC, BBRv1, and the Buffer-Depth Flip}
+TCP CUBIC~\cite{rfc9438} grows its window as a cubic function of time since the last loss event with scaling constant $C = 0.4$ and multiplicative decrease $\beta = 0.7$. Because Linux enables its Reno-friendly mode (\texttt{tcp\_friendliness=1}), at moderate RTT and non-trivial random loss $p$ its steady-state throughput follows the classic Mathis upper bound:
+\begin{equation}
+    T_{\text{Mathis}} \approx \frac{1.22 \cdot \mathrm{MSS}}{\mathrm{RTT}\sqrt{p}}.
+    \label{eq:mathis}
+\end{equation}
+With $\mathrm{MSS} = 1448$\,B (IPv4 + TCP + Timestamps = 52\,B overhead on a 1500\,B MTU) and $\mathrm{RTT} = 35$\,ms, sustaining a 25\,Mbps fair share requires random loss
+\begin{equation}
+    p \le \left(\frac{1.22 \cdot 1448 \cdot 8}{25 \times 10^6 \cdot 0.035}\right)^2 \approx 2.61 \times 10^{-4} \;(0.026\%).
+    \label{eq:loss_threshold}
+\end{equation}
+At $p = 0.5\%$ (harsh weather), \eqref{eq:mathis} caps a single CUBIC flow at roughly \textbf{5.71\,Mbps} regardless of router queue isolation.
+
+BBRv1~\cite{cardwell2017bbr} tracks \texttt{min\_rtt} over a 10\,s sliding window. If no new minimum appears for 10\,s, BBRv1 enters \texttt{ProbeRTT}, briefly reducing in-flight data to drain standing queues and re-sample propagation delay. On a dynamic LEO path where the physical propagation length varies continuously, three distortions occur:
+\begin{itemize}
+    \item A temporary downward RTT dip immediately lowers \texttt{min\_rtt}, causing BBRv1 to underestimate the bandwidth-delay product (BDP) and under-utilize the link.
+    \item An abrupt upward handover leaves the prior, lower \texttt{min\_rtt} stale for up to 10\,s, again underestimating BDP.
+    \item A persistent standing queue spanning \texttt{ProbeRTT} inflates \texttt{min\_rtt}, driving BBRv1 to push excess in-flight packets and worsen queuing delay.
+\end{itemize}
+Independent evaluations by Hock et al.~\cite{hock2017bbr} and analytical modeling by Ware et al.~\cite{ware2019bbr} demonstrate that BBRv1--CUBIC fairness flips with bottleneck buffer depth: BBRv1 behaves as window-limited in competition and starves CUBIC in shallow buffers ($<1\times\text{BDP}$), while CUBIC builds large standing queues and disadvantages BBRv1 in deep buffers ($>2\times\text{BDP}$).
+
+\subsection{BDP, Bufferbloat, and Flow-Isolating AQM}
+At a bottleneck capacity of $C = 50$\,Mbps and baseline $\mathrm{RTT} = 35$\,ms, the pipe size (BDP) is:
+\begin{equation}
+    \mathrm{BDP} = \frac{50 \times 10^6\text{\,bit/s} \times 0.035\text{\,s}}{8\text{\,bit/B}} = 218{,}750\text{\,B} \approx 146\text{\,pkts}.
+    \label{eq:bdp}
+\end{equation}
+This constitutes a \emph{low-to-moderate} BDP (\eqref{eq:bdp}). In contrast, a common default 1000-packet Drop-Tail queue ($\approx 1.5$\,MB at 1500\,B/pkt) introduces up to $240$\,ms of queuing delay ($\approx 6.9\times\text{BDP}$), causing classic bufferbloat. Furthermore, packet-counted \texttt{pfifo} treats 66\,B pure TCP ACKs identically to 1500\,B data segments, so our $0.5\times$ and $1\times\text{BDP}$ baselines use byte-counted \texttt{bfifo}.
+
+\textbf{FQ-CoDel}~\cite{rfc8290} and \textbf{CAKE}~\cite{hoiland2018cake} are router-side queue managers designed to keep delays low and sharing fair. \textbf{FQ-CoDel} separates traffic into per-flow queues and uses CoDel to drop or mark packets when their wait time inside the router stays too high (default \texttt{target}\,=\,5\,ms, \texttt{interval}\,=\,100\,ms); because it only manages queueing and does not limit link speed, we pair it with \texttt{htb} for 50\,Mbps shaping. \textbf{CAKE} is an all-in-one successor with a built-in rate limiter (\texttt{bandwidth 50mbit}), an automatic delay controller tuned by a single \texttt{rtt} parameter (default 100\,ms), and configurable fairness (\texttt{flows} for per-flow isolation or \texttt{triple-isolate} for combined host and flow fairness). Both also give small, infrequent packets (such as pings and probes) priority ahead of bulk downloads. This protects interactive apps, which is why we also measure bulk TCP RTT separately so fast probe pings do not hide delay inside bulk queues.
+
+\section{System Design and Experimental Methodology}
+
+\subsection{Decoupled Dumbbell Topology}
+We emulate a satellite ground-station and user-terminal bottleneck in Mininet using \texttt{OVSBridge} and plain \texttt{Link} objects (explicitly avoiding \texttt{TCLink}, which attaches hidden \texttt{htb}/\texttt{netem} qdiscs). As shown in Fig.~\ref{fig:topo}, bottleneck shaping and queue management (\emph{toll booth}) are strictly separated from propagation delay and random loss (\emph{highway}):
+\begin{itemize}
+    \item \textbf{\texttt{s1-eth1} (Toll Booth):} 50\,Mbps rate shaping and active queue policy (\texttt{bfifo}, \texttt{pfifo}, \texttt{htb+fq\_codel}, or \texttt{cake}).
+    \item \textbf{\texttt{s2-eth1} (Reverse Highway):} Symmetric \texttt{netem} delay with \textbf{0\% loss}, preserving ACK timing without conflating reverse drops.
+    \item \textbf{\texttt{s2-eth2}, \texttt{s2-eth3} (Forward Highway):} Identical \texttt{netem} delay schedule plus forward-path random loss toward \texttt{H4} (bulk sink) and \texttt{H5} (UDP echo sink).
+\end{itemize}
+Placing \texttt{netem} downstream of \texttt{s1-eth1} ensures \texttt{netem}'s internal delay-wheel buffer never conceals queue wait times from CoDel/CAKE. Note that there is no separate ``satellite box'' in the Mininet graph: the \texttt{netem}-shaped links exiting \texttt{S2} \emph{represent} the LEO satellite hop itself, while \texttt{H4} and \texttt{H5} are the end-user receivers. Concretely, forward data traverses $\texttt{H1/H2/H3} \to \texttt{S1}$ (queue and 50\,Mbps limit) $\to \texttt{S2} \to$ \texttt{netem} LEO hop (delay + forward loss) $\to \texttt{H4/H5}$, and return ACKs/probe echoes traverse $\texttt{H4/H5} \to \texttt{S2} \to$ \texttt{netem} LEO hop (same delay, 0\% loss) $\to \texttt{S1} \to \texttt{H1/H2/H3}$. All sender \texttt{ss -tin} (\texttt{TCP\_INFO}) and router \texttt{tc -s -j qdisc} telemetry are collected out-of-band directly to host files so logging never competes for the 50\,Mbps link.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+    node distance=0.8cm and 0.9cm,
+    host/.style={draw=black!75, rounded corners=3pt, fill=black!4, minimum width=1.65cm, minimum height=0.68cm, align=center, font=\scriptsize},
+    sw/.style={draw=black, thick, rounded corners=3pt, fill=blue!8, minimum width=1.0cm, minimum height=1.15cm, align=center, font=\scriptsize\bfseries},
+    arr/.style={-{Stealth[length=4pt]}, semithick},
+    darr/.style={-{Stealth[length=4pt]}, semithick, dashed}
+]
+    \node[sw] (s1) {S1\\Ingress};
+    \node[host, above left=0.35cm and 0.85cm of s1] (h1) {\textbf{H1} (10.0.0.1)\\CUBIC \texttt{iperf3}};
+    \node[host, left=0.85cm of s1] (h2) {\textbf{H2} (10.0.0.2)\\BBRv1 \texttt{iperf3}};
+    \node[host, below left=0.35cm and 0.85cm of s1] (h3) {\textbf{H3} (10.0.0.3)\\20\,Hz UDP Probe};
+
+    \node[sw, right=2.4cm of s1] (s2) {S2\\Egress};
+    \node[host, above right=0.15cm and 1.15cm of s2] (h4) {\textbf{H4} (10.0.0.4)\\\texttt{iperf3} Sink};
+    \node[host, below right=0.15cm and 1.15cm of s2] (h5) {\textbf{H5} (10.0.0.5)\\UDP Echo};
+
+    \draw[arr] (h1.east) -- (s1.west |- s1.north west);
+    \draw[arr] (h2.east) -- (s1.west);
+    \draw[darr] (h3.east) -- (s1.west |- s1.south west);
+
+    \draw[arr, very thick, blue!75!black] ([yshift=6pt]s1.east) -- node[above, font=\tiny, align=center, text=black]{\texttt{s1-eth1}: 50\,Mbps\\FIFO / FQ-CoDel / CAKE} ([yshift=6pt]s2.west);
+    \draw[arr, semithick, black!60] ([yshift=-9pt]s2.west) -- node[below, font=\tiny, align=center]{\texttt{s2-eth1}: rev.\ delay\\0\% loss (ACKs)} ([yshift=-9pt]s1.east);
+
+    \draw[arr] ([yshift=8pt]s2.east) -- node[above, sloped, font=\tiny]{\texttt{s2-eth2}: \texttt{netem}} (h4.west);
+    \draw[darr] ([yshift=-8pt]s2.east) -- node[below, sloped, font=\tiny]{\texttt{s2-eth3}: \texttt{netem}} (h5.west);
+\end{tikzpicture}%
+}
+\caption{Decoupled Mininet dumbbell topology. Shaping and queue disciplines run solely on \texttt{s1-eth1} (toll booth), separated from \texttt{tc-netem} propagation delay and forward loss on \texttt{S2} (highway). Explicit interface names prevent port drift.}
+\label{fig:topo}
+\end{figure}
+
+\subsection{Deterministic LEO Delay Schedule and Loss Model}
+A common emulation pitfall is configuring per-packet i.i.d.\ Gaussian jitter via \texttt{netem delay 35ms 15ms distribution normal}. At 50\,Mbps with 1500\,B frames, the inter-packet departure gap is only $12{,}000 / (50\times 10^6) = 0.24$\,ms. Independent $\pm 15$\,ms per-packet draws cause consecutive packets to overtake one another inside \texttt{netem}'s time-sorted red-black tree (\texttt{rbtree}), generating massive spurious reordering while clamping roughly 1\% of negative normal samples at 0\,ms.
+
+Instead, we update base delay every $\Delta t = 0.5$\,s using \texttt{tc qdisc change} along a deterministic orbital-plus-handover profile grounded in Starlink's $\approx 15$\,s reconfiguration cadence~\cite{mohan2024starlink}:
+\begin{equation}
+    d_{\text{ow}}(t) = 17.5 + 5.0\sin\!\left(\frac{2\pi t}{60}\right) + h(t)\;\text{[ms]},
+    \label{eq:delay}
+\end{equation}
+where $h(t)$ cycles through $\{0,\,+7.5,\,-7.5,\,+7.5\}$\,ms across consecutive 15\,s intervals. Applied symmetrically on both forward and reverse links, $d_{\text{ow}}(t)$ stays strictly inside $[5.0, 30.0]$\,ms (RTT $\in [10.0, 60.0]$\,ms), producing smooth drift plus discrete $\pm 15$\,ms (and $-30/+30$\,ms peak-to-peak) handover steps without ever clipping at 0\,ms or inducing packet reordering (Fig.~\ref{fig:delay_sched}).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.94\columnwidth,
+    height=3.9cm,
+    xlabel={Time $t$ (s)},
+    ylabel={Scheduled RTT (ms)},
+    xmin=0, xmax=60,
+    ymin=0, ymax=70,
+    xtick={0,15,30,45,60},
+    ytick={0,20,35,50,60},
+    grid=major,
+    grid style={black!12},
+    tick label style={font=\scriptsize},
+    label style={font=\scriptsize},
+    legend style={font=\tiny, at={(0.5,1.03)}, anchor=south, draw=black!25, legend columns=2, column sep=6pt}
+]
+    \addplot[dashed, thick, black!55] coordinates {(0,35) (60,35)};
+    \addlegendentry{Static 35\,ms baseline}
+    \addplot[const plot, thick, blue!75!black] coordinates {
+        (0,35.0) (5,40.0) (10,43.66) (14.5,44.99)
+        (15,60.0) (20,58.66) (25,55.0) (29.5,50.52)
+        (30,20.0) (35,15.0) (40,11.34) (44.5,10.01)
+        (45,40.0) (50,41.34) (55,45.0) (59.5,49.48) (60,49.48)
+    };
+    \addlegendentry{Dynamic LEO (drift + 15\,s steps)}
+\end{axis}
+\end{tikzpicture}
+\caption{Sampled points from the generated 60\,s \texttt{delay\_only.csv} schedule (\eqref{eq:delay}). Handover transitions occur at $t = 15, 30, 45$\,s while keeping RTT strictly positive ($\ge 10.01$\,ms).}
+\label{fig:delay_sched}
+\end{figure}
+
+Forward-path random loss is separated from delay: $0.02\%$ lies beneath the 25\,Mbps Mathis threshold ($0.026\%$, \eqref{eq:loss_threshold}) so CUBIC can attain fair sharing under effective AQM, while $0.5\%$ creates a harsh-weather stress regime capping CUBIC near 5.71\,Mbps.
+
+\subsection{Linux Traffic Control Safeguards and Experimental Matrix}
+To ensure reproducibility and eliminate virtualization artifacts, the harness enforces:
+\begin{itemize}
+    \item \textbf{Offload disabling:} \texttt{ethtool -K <iface> tso off gso off gro off} on every host and switch \texttt{veth} interface so \texttt{netem} drops single MSS segments rather than 64\,KB super-packets.
+    \item \textbf{Explicit ECN \& kernel manifest:} Pins \texttt{net.ipv4.tcp\_ecn=2} (Linux default) and records \texttt{uname -r}, \texttt{tc -V}, \texttt{iperf3 --version}, available congestion controls, and \texttt{netem seed} support in \texttt{env\_manifest.json}.
+    \item \textbf{Safe \texttt{netem} seeding \& limit:} Sets \texttt{limit 5000} so \texttt{netem}'s delay wheel never silently tail-drops bursts during delay steps. When supported (Linux $\ge 6.6$), \texttt{seed} is passed strictly on initial \texttt{tc qdisc add} and \emph{omitted} on \texttt{tc qdisc change} ticks so the kernel PRNG is never reset every 0.5\,s.
+\end{itemize}
+
+Table~\ref{tab:matrix} summarizes the complete factorial design: 75 primary configurations ($5\times 5\times 3$) executed across 3 fixed seeds ($\{101, 202, 303\}$) for 60\,s per run (covering 4 handover cycles and $\ge 5$ \texttt{ProbeRTT} intervals), plus unloaded baselines (15 runs), staggered-join convergence runs on \texttt{CUBIC+BBRv1} ($t_{\text{join}}=20$\,s, 75 runs), and CAKE tuning (\texttt{rtt 35ms} vs.\ \texttt{100ms}, \texttt{flows} vs.\ \texttt{triple-isolate}, 60 runs), totaling \textbf{375 runs} ($\approx 6.67$\,h wall time including 4\,s overhead/run).
+
+\begin{table}[t]
+\caption{Experimental Matrix and Run Suites}
+\label{tab:matrix}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\columnwidth}{@{}l>{\raggedright\arraybackslash}p{2.05cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Factor} & \textbf{Levels} & \textbf{Exact Configuration} \\
+\midrule
+Channel & 5 profiles (1--4 unconfounded, 5 stress case) &
+\texttt{static\_clean} (35\,ms, 0\%); \texttt{delay\_only} (drift+steps, 0\%); \texttt{loss\_002} (35\,ms, 0.02\%); \texttt{delay\_loss\_002}; \texttt{delay\_loss\_050} (0.5\% fwd) \\
+\addlinespace[2pt]
+Queue & 3 Drop-Tail + 2 AQM &
+\texttt{bfifo} $0.5\times$BDP (109,375\,B); \texttt{bfifo} $1\times$BDP (218,750\,B); \texttt{pfifo} 1000\,pkts ($\approx$1.5\,MB, 240\,ms); \texttt{htb+fq\_codel} (5/100\,ms); \texttt{cake} (\texttt{50mbit flows}, \texttt{rtt 100ms}) \\
+\addlinespace[2pt]
+Traffic & 3 bulk pairs + 20\,Hz probe &
+\texttt{cubic\_cubic}, \texttt{bbr\_bbr}, \texttt{cubic\_bbr} via \texttt{iperf3} + concurrent 64\,B UDP probe (\texttt{H3}$\to$\texttt{H5}) \\
+\addlinespace[2pt]
+Suites & 375 total runs (3 seeds, 60\,s) &
+Baseline (15) + Primary (225) + Staggered (75, join 20\,s) + CAKE tuning (60, \texttt{35/100\,ms}, \texttt{flows/triple-isolate}) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Evaluation Metrics}
+\begin{itemize}
+    \item \textbf{Jain's Fairness Index ($J$) and Flow Share (\%):} Computed over steady-state mean goodput of the $n=2$ bulk flows (excluding \texttt{H3}'s probe):
+    \begin{equation}
+        J(x_1,\dots,x_n) = \frac{\left(\sum_{i=1}^{n} x_i\right)^2}{n\sum_{i=1}^{n} x_i^2}, \quad J \in \left[\frac{1}{n}, 1.0\right].
+    \end{equation}
+    Because $J$ compresses imbalance for $n=2$ (e.g., an 80\%/20\% split yields $J = 0.7353$), per-flow percentage shares are always reported alongside $J$.
+    \item \textbf{Convergence Time:} In staggered runs, elapsed time after $t_{\text{join}}=20$\,s until a rolling 2\,s $J$ remains within $0.05$ of its steady-state tail value.
+    \item \textbf{Excess Queuing Delay ($\Delta\text{RTT}$):} Difference between each received 20\,Hz probe RTT (1200 samples per 60\,s run) and the matching unloaded baseline probe trace (falling back to \texttt{delay\_schedule.csv} when absent), summarized by mean, p95, and p99 alongside bulk-flow \texttt{TCP\_INFO} RTT and \texttt{tc -s -j qdisc} backlog.
+    \item \textbf{Link Utilization and Retransmission Rate:} Aggregate goodput divided by 50\,Mbps (noting the theoretical $1448/1514 \approx 95.64\%$ TCP/IP/Ethernet ceiling) plus retransmitted segments divided by \texttt{data\_segs\_out}, paired with \texttt{dsack\_dups} and \texttt{reord\_seen} to distinguish true drops from spurious reordering.
+\end{itemize}
+
+\section{Implementation and Interactive Visualizer}
+
+\subsection{Modular Python/Mininet Harness}
+The experimental harness uses only the Python standard library for core execution, telemetry parsing, analysis, and testing, with optional \texttt{matplotlib>=3.8} solely for figure generation. Table~\ref{tab:modules} lists each module. The \texttt{telemetry.py} UDP probe client uses separate send and receive threads so delayed or dropped datagrams never stall the 20\,Hz schedule. The \texttt{runner.py} orchestrator writes \texttt{meta.json} last upon clean completion, enabling crash-safe \texttt{--resume} across multi-hour sweeps. An Ubuntu 24.04 \texttt{Dockerfile} and \texttt{scripts/preflight.sh} automate Open vSwitch startup and kernel/module checks.
+
+\begin{table}[t]
+\caption{Repository Modules and Responsibilities}
+\label{tab:modules}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\columnwidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Module / Path} & \textbf{Responsibility} \\
+\midrule
+\texttt{config.py} & Single source of truth for link constants, profiles, and matrix builders (375 specs). \\
+\texttt{channel.py} & Deterministic orbital-drift + 15\,s handover schedule and Mathis ceiling helpers. \\
+\texttt{tc\_commands.py} & Pure argv builders for \texttt{ethtool}, \texttt{sysctl}, \texttt{htb/bfifo/pfifo/fq\_codel}, \texttt{cake}, and \texttt{netem}. \\
+\texttt{topology.py} & Lazy-imported Mininet dumbbell (\texttt{OVSBridge}, plain \texttt{Link}, explicit port names). \\
+\texttt{telemetry.py} & Threaded 20\,Hz UDP echo/probe + parsers for \texttt{ss -tin}, \texttt{tc -s -j qdisc}, \texttt{iperf3 -J}. \\
+\texttt{runner.py} & Dry-run planner, env manifest, delay updater, out-of-band sampler, resumable sweeps. \\
+\texttt{metrics.py} & $J$, shares, convergence, $\Delta\text{RTT}$ percentiles, utilization, retrans/\texttt{DSACK} stats. \\
+\texttt{plots.py} & Report plots (delay curve, fairness heatmap, $\Delta\text{RTT}$ CDFs, throughput). \\
+\texttt{run\_experiment.py} & Unified CLI (\texttt{dry-run}, \texttt{single}, suites, \texttt{analyze}, \texttt{plot}). \\
+\texttt{ui/index.html} & Zero-build \emph{Star Atlas} live visualizer + real Mininet CSV/JSON loader. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Star Atlas Interactive Visualizer}
+To support live classroom demonstration and post-run inspection, we built a zero-build static web application (\texttt{ui/index.html}, HTML/CSS/Canvas/JS). It visualizes packets traversing the decoupled dumbbell topology, smoothly morphing \texttt{S1}'s queue between a single saturated FIFO line (with diagonal hatch saturation cues) and three isolated FQ-CoDel/CAKE lanes while animating an orbiting LEO satellite and expanding handover target reticle on \texttt{S2}. Clicking any host or switch opens its live socket/queue inspector and exact Linux command.
+
+Crucially, the UI enforces honest provenance: by default it displays a prominent \textbf{Modeled Simulation} badge. While it shares the exact link constants (\texttt{config.py}), deterministic delay schedule~\eqref{eq:delay}, Mathis bounds~\eqref{eq:mathis}, and generated \texttt{tc} commands, it does \emph{not} execute real Linux \texttt{tcp\_cubic}, \texttt{tcp\_bbr}, \texttt{fq\_codel}, \texttt{cake}, or \texttt{netem} code packet-by-packet; instead, \texttt{ui/sim.js} smoothly steers toward literature-based steady-state targets (and visually scales drop markers so rare 0.5\% events remain legible). Consequently, modeled readouts approximate---rather than reproduce exactly---measured kernel behavior. For instance, under \texttt{delay\_loss\_002}, \texttt{HTB+FQ-CoDel}, and \texttt{CUBIC+BBRv1}, the model targets a 48.0\%/52.0\% split ($J = 0.9984$), 32.0\,KB backlog, and 2.3\,ms mean probe $\Delta\text{RTT}$, whereas the real 15\,s WSL2 smoke test (Section~V-B) measured 49.2\%/50.8\% ($J = 0.9997$), 10.8\,KB mean backlog, and 0.394\,ms mean probe $\Delta\text{RTT}$ (\texttt{seq}\,$\ge 1$), along with real kernel artifacts not modeled in the UI (\texttt{seq=0} ARP spike and 0.5\,s \texttt{iperf3} burst quantization). Dragging real \texttt{summary\_metrics.csv}, \texttt{probe.csv}, \texttt{iperf3\_flow1/2.json}, or \texttt{delay\_schedule.csv} files into the \emph{Real Data} tab parses them client-side and switches the badge to \textbf{Loaded Mininet Data}. Desktop (1440$\times$900), mobile (390$\times$844), contrast, and \texttt{prefers-reduced-motion} checks passed with zero errors or warnings.
+
+\section{Verification and Empirical Results}
+
+\subsection{Unit Tests and Dry-Run Verification}
+On Windows 11 (Python 3.14.3, no WSL2/Docker on that host), all \textbf{15/15 unit tests} in \texttt{tests/test\_core.py} passed in 1.46\,s with zero warnings, validating: exact BDP constants (218,750\,B and 109,375\,B); matrix cardinalities (75 primary configs, 225 runs across 3 seeds); delay schedule positivity and 15\,s step jumps; Mathis bounds (5.71\,Mbps cap at 0.5\%, 0.026\% threshold for 25\,Mbps); \texttt{tc} command syntax including omitting \texttt{seed} on \texttt{change}; \texttt{ss -tin}, \texttt{tc -s -j qdisc}, and \texttt{iperf3 -J} parsers; a live localhost 20\,Hz UDP echo/probe round-trip; Jain's index ($[40,10] \to 0.7353$), convergence detection, and synthetic end-to-end \texttt{analyze\_results\_dir}. Running \texttt{--mode dry-run} generated 375 run specs ($\approx 6.67$\,h), 5 delay schedule CSVs, and 40 exact \texttt{tc} shell scripts under \texttt{results/dry\_run/}.
+
+\subsection{Real WSL2 Linux / Mininet Smoke Test}
+A real end-to-end 15\,s smoke test was executed under WSL2 Linux (\texttt{6.18.58.1-microsoft-standard-WSL2}, \texttt{iproute2-6.19.0}, \texttt{iperf 3.20}, Python 3.14.4, \texttt{tcp\_available\_congestion\_control = reno cubic bbr}, \texttt{tcp\_ecn = 2}, \texttt{netem seed} supported). Configuration: \texttt{delay\_loss\_002}, \texttt{HTB + FQ-CoDel} (5/100\,ms), \texttt{cubic\_bbr}, \texttt{seed = 101}, \texttt{duration = 15\,s} (saved in \texttt{results/wsl\_smoke/}). Table~\ref{tab:smoke} reports the exact measured results, and Figs.~\ref{fig:smoke_rtt} and~\ref{fig:smoke_tp} plot the raw kernel traces.
+
+\begin{table}[t]
+\caption{Measured Results: 15\,s WSL2 Mininet Smoke Test (\texttt{delay\_loss\_002}, \texttt{HTB+FQ-CoDel}, \texttt{CUBIC+BBRv1})}
+\label{tab:smoke}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\columnwidth}{@{}>{\raggedright\arraybackslash}Xr@{}}
+\toprule
+\textbf{Metric} & \textbf{Measured} \\
+\midrule
+CUBIC steady-state goodput ($t \ge 3$\,s) & 23.32\,Mbps (49.2\%) \\
+BBRv1 steady-state goodput ($t \ge 3$\,s) & 24.08\,Mbps (50.8\%) \\
+\texttt{iperf3} \texttt{sum\_received} (CUBIC / BBRv1) & 23.08 / 23.77\,Mbps \\
+Jain's Fairness Index ($J$, steady state) & \textbf{0.9997} \\
+Aggregate link utilization (ceil.\ 95.64\%) & \textbf{94.79\%} \\
+\texttt{s1-eth1} queue drops (\texttt{tc -s -j}) & 0 \\
+\texttt{s1-eth1} backlog mean / max & 10.8 / 27.3\,KB \\
+Retransmits (CUBIC / BBRv1 / total) & 4 / 4 / 8 (0.0133\%) \\
+\texttt{dsack\_dups} / \texttt{reord\_seen} (data) & \textbf{0 / 0} \\
+UDP probe delivery (20\,Hz, 64\,B) & 300 / 300 (0.0\%) \\
+Probe $\Delta\text{RTT}$ mean (\texttt{seq}\,$\ge 1$, $N{=}299$) & \textbf{0.394\,ms} \\
+Probe $\Delta\text{RTT}$ p50 / p95 / p99 / max (ms) & 0.38 / 0.71 / 0.92 / 0.99 \\
+Scheduled orbit RTT mean (0--15\,s) & 41.20\,ms \\
+CUBIC data RTT mean (29,587 segs) & 43.11\,ms \\
+BBRv1 data RTT mean (30,519 segs) & 43.50\,ms \\
+BBRv1 \texttt{minrtt} over entire 15\,s & \textbf{35.056\,ms} (pinned) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.94\columnwidth,
+    height=4.0cm,
+    xlabel={Time $t$ (s)},
+    ylabel={RTT (ms)},
+    xmin=0, xmax=15,
+    ymin=34, ymax=49,
+    xtick={0,3,6,9,12,15},
+    ytick={35,38,41,44,47},
+    grid=major,
+    grid style={black!12},
+    tick label style={font=\scriptsize},
+    label style={font=\scriptsize},
+    legend style={font=\tiny, at={(0.5,1.03)}, anchor=south, draw=black!25, legend columns=2, column sep=6pt}
+]
+    \addplot[dashed, thick, black!60] coordinates {
+        (0,35.0) (3.0,38.09) (5.5,40.45) (8.0,42.43) (10.5,43.91) (13.0,44.78) (14.5,44.99)
+    };
+    \addlegendentry{Scheduled orbit}
+    \addplot[thick, teal!80!black] coordinates {
+        (1.0,36.33) (2.0,37.30) (3.0,38.42) (4.0,39.44) (5.0,40.45) (6.0,41.20)
+        (7.0,41.91) (8.0,42.63) (9.0,43.29) (10.0,44.10) (11.0,44.58) (12.0,44.81)
+        (13.0,45.19) (14.0,45.16) (14.95,45.38)
+    };
+    \addlegendentry{20\,Hz UDP probe}
+    \addplot[thick, orange!85!black] coordinates {
+        (0.5,38.23) (3.0,40.79) (5.5,40.99) (8.0,42.96) (10.5,44.48) (13.0,46.41) (15.0,47.50)
+    };
+    \addlegendentry{CUBIC data socket}
+    \addplot[thick, blue!75!black] coordinates {
+        (0.5,39.70) (3.0,40.07) (5.5,42.43) (8.0,44.44) (10.5,44.22) (13.0,47.16) (15.0,46.52)
+    };
+    \addlegendentry{BBRv1 data socket}
+\end{axis}
+\end{tikzpicture}
+\caption{Real WSL2 smoke-test RTT traces (\texttt{seq=0} ARP spike at 70.93\,ms excluded for axis clarity). The sparse UDP probe tracks the scheduled orbit within $<1$\,ms, whereas both bulk TCP data sockets carry $\approx 2$\,ms of local FQ-CoDel queuing delay.}
+\label{fig:smoke_rtt}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.94\columnwidth,
+    height=3.9cm,
+    xlabel={Time $t$ (s)},
+    ylabel={Goodput (Mbps)},
+    xmin=0, xmax=15,
+    ymin=0, ymax=42,
+    xtick={0,3,6,9,12,15},
+    ytick={0,10,20,25,30,40},
+    grid=major,
+    grid style={black!12},
+    tick label style={font=\scriptsize},
+    label style={font=\scriptsize},
+    legend style={font=\tiny, at={(0.5,1.03)}, anchor=south, draw=black!25, legend columns=3, column sep=5pt}
+]
+    \addplot[dashed, black!45] coordinates {(0,25) (15,25)};
+    \addlegendentry{25\,Mbps fair share}
+    \addplot[thick, orange!85!black] coordinates {
+        (0.5,31.42) (1.5,25.17) (2.5,25.17) (3.5,25.17) (4.5,18.87) (5.5,25.19)
+        (6.5,25.17) (7.5,25.17) (8.5,25.17) (9.5,25.17) (10.5,31.46) (11.5,18.87)
+        (12.5,25.17) (13.5,25.17) (14.5,25.17) (15.0,25.15)
+    };
+    \addlegendentry{CUBIC (\texttt{H1})}
+    \addplot[thick, blue!75!black] coordinates {
+        (1.0,14.68) (2.0,14.68) (3.0,16.78) (4.0,14.68) (5.0,14.68) (6.0,31.44)
+        (7.0,31.46) (8.0,31.46) (9.0,14.68) (10.0,16.78) (11.0,16.78) (12.0,33.55)
+        (13.0,35.65) (14.0,18.87) (15.0,16.77)
+    };
+    \addlegendentry{BBRv1 (\texttt{H2}, $t \ge 1$\,s)}
+\end{axis}
+\end{tikzpicture}
+\caption{Measured \texttt{iperf3} sender goodput intervals from the 15\,s WSL2 smoke test (sampled at 1\,s steps for clarity; initial $t=0.5$\,s BBRv1 socket burst of 62.85\,Mbps omitted). Oscillations reflect 0.5\,s socket-write quantization.}
+\label{fig:smoke_tp}
+\end{figure}
+
+Five concrete findings emerge directly from the smoke-test logs:
+\begin{enumerate}
+    \item \textbf{Fair Coexistence \& Utilization:} Under FQ-CoDel at 0.02\% forward loss, CUBIC and BBRv1 converged cleanly to 49.2\%/50.8\% ($J = 0.9997$) and 94.79\% utilization---within 0.85 percentage points of the 95.64\% TCP/IP/Ethernet ceiling.
+    \item \textbf{Zero Spurious Reordering:} Both bulk sockets reported \texttt{dsack\_dups}\,=\,0 and \texttt{reord\_seen}\,=\,0, confirming our deterministic \texttt{tc qdisc change} delay model eliminates \texttt{netem} \texttt{rbtree} reordering. All 8 retransmissions (4 per flow, 0.0133\% across 60,112 segments) occurred with \texttt{qdisc\_drops}\,=\,0 at \texttt{s1-eth1}, isolating them to downstream 0.02\% forward \texttt{netem} loss.
+    \item \textbf{Sparse-Flow Priority Bias Confirmed:} The 20\,Hz UDP probe saw $\Delta\text{RTT}_{\text{mean}} = 0.39$\,ms ($\text{p99} = 0.92$\,ms, \texttt{seq}\,$\ge 1$), whereas bulk data sockets averaged 43.11\,ms (CUBIC) and 43.50\,ms (BBRv1) against a 41.20\,ms mean scheduled RTT ($\approx 1.9$--2.3\,ms excess). This closely matches Little's-law drain time for the measured 10,827\,B mean backlog: $(10{,}827 \times 8) / (50 \times 10^6) = 1.73$\,ms.
+    \item \textbf{BBRv1 \texttt{min\_rtt} Pinning Observed Live:} BBRv1's kernel \texttt{minrtt} remained locked at 35.056\,ms across the entire 15\,s run while propagation delay climbed to 44.99\,ms---directly validating the upward-drift underestimation mechanism.
+    \item \textbf{Telemetry Caveats Discovered:} First, probe \texttt{seq=0} incurred a 70.93\,ms first-packet ARP spike (compared with 35.20\,ms at \texttt{seq=1}). Second, each \texttt{iperf3} client opens an idle control socket (\texttt{data\_segs\_out}\,=\,3, stale RTT $\approx 62.6$\,ms, default \texttt{cubic} even on \texttt{H2}), inflating naive \texttt{metrics.py} aggregation to 52.90\,ms instead of the true $\approx 43.3$\,ms bulk RTT. Third, BBRv1's \texttt{iperf3} sender reported a 62.85\,Mbps burst at $t=0.5$\,s before settling because of socket-buffer write quantization; \texttt{sum\_received} (23.77\,Mbps) and steady-state filtering mitigate this.
+\end{enumerate}
+
+\subsection{Pending Full Sweep and Analytical Expectations}
+The full 375-run matrix (\texttt{baseline}, \texttt{primary}, \texttt{staggered}, \texttt{cake-tuning}) has not yet been executed in this submission. Once executed via \texttt{run\_experiment.py} on WSL2 or privileged Docker, analytical models and prior studies~\cite{hock2017bbr,ware2019bbr} predict three distinct regimes for comparison: (i) severe CUBIC starvation under \texttt{bfifo\_half\_bdp} (0.5$\times$BDP), (ii) the buffer-depth flip and $\approx 200$\,ms interactive bufferbloat under \texttt{pfifo\_1000} at 0--0.02\% loss, and (iii) inescapable CUBIC throttling near 5.71\,Mbps under \texttt{delay\_loss\_050} regardless of FQ-CoDel or CAKE isolation.
+
+\section{Limitations and Future Work}
+\begin{itemize}
+    \item \textbf{Single-Run Smoke Scope:} The measured WSL2 evidence covers one 15\,s \texttt{FQ-CoDel} configuration (before the first handover at $t = 15$\,s) rather than the full 3$\times$60\,s matrix; no comparative conclusions across queues are claimed until the full sweep completes.
+    \item \textbf{Telemetry Filtering Refinement:} Future runs should exclude \texttt{seq=0} ARP warmup from $\Delta\text{RTT}$ summaries and filter \texttt{ss -tin} sockets by \texttt{data\_segs\_out > 100} in \texttt{metrics.py} to remove \texttt{iperf3} control-socket pollution automatically.
+    \item \textbf{Emulation Fidelity:} Our testbed holds link capacity constant at 50\,Mbps and evaluates stock Linux BBRv1 (\texttt{tcp\_bbr}). Extending the harness with time-varying \texttt{htb}/\texttt{cake} link capacity (matching weather/beam rate swings), out-of-tree \textbf{BBRv3}, ECN-enabled senders (\texttt{tcp\_ecn=1}), and real captured Starlink delay traces would strengthen external validity.
+    \item \textbf{WSL2 Timer Jitter:} Running on a native Linux host or dedicated VM is recommended for the full 6.67\,h sweep to minimize virtualized scheduling jitter during 0.5\,s \texttt{netem} updates and 20\,Hz UDP probing.
+\end{itemize}
+
+\section{Conclusion}
+We designed, implemented, and validated a reproducible Mininet and Linux \texttt{tc} evaluation framework for studying TCP BBRv1 and CUBIC coexistence over dynamic LEO satellite links, accompanied by the interactive \emph{Star Atlas} visualizer. By decoupling queue management from \texttt{netem}, replacing i.i.d.\ per-packet Gaussian jitter with a deterministic orbital-plus-handover delay schedule, disabling NIC offloads, and separating delay from loss, the testbed eliminates the major emulation pitfalls that routinely invalidate TCP/AQM experiments. All 15 unit tests and the 375-run dry-run planner pass, and a real 15\,s WSL2 Linux 6.18 smoke test confirms fair FQ-CoDel coexistence ($J = 0.9997$), 94.79\% utilization, zero spurious reordering, sparse-flow priority bias, and live BBRv1 \texttt{min\_rtt} pinning. Completing the automated 375-run sweep via the provided CLI and Docker pipeline will deliver the full comparative dataset, CDFs, and queue-sizing recommendations.
+
+\begin{thebibliography}{00}
+\bibitem{mohan2024starlink} N. Mohan, A. E. Ferguson, H. Cech, R. Bose, P. R. Renatin, M. K. Marina, and J. Ott, ``A multifaceted look at Starlink performance,'' in \emph{Proc. ACM Web Conf. (WWW)}, 2024.
+\bibitem{rfc9438} L. Xu, S. Ha, I. Rhee, V. Goel, and L. Eggert, Ed., ``CUBIC for fast and long-distance networks,'' IETF RFC 9438, Aug. 2023.
+\bibitem{cardwell2017bbr} N. Cardwell, Y. Cheng, C. S. Gunn, S. H. Yeganeh, and V. Jacobson, ``BBR: Congestion-based congestion control,'' \emph{Commun. ACM}, vol. 60, no. 2, Feb. 2017, doi: 10.1145/3009824.
+\bibitem{hock2017bbr} M. Hock, R. Bless, and M. Zitterbart, ``Experimental evaluation of BBR congestion control,'' in \emph{Proc. IEEE ICNP}, 2017.
+\bibitem{ware2019bbr} R. Ware, M. K. Mukerjee, S. Seshan, and J. Sherry, ``Modeling BBR's interactions with loss-based congestion control,'' in \emph{Proc. ACM IMC}, 2019.
+\bibitem{rfc8290} T. H\o{}iland-J\o{}rgensen, P. McKenney, D. Taht, J. Gettys, and E. Dumazet, ``The flow queue CoDel packet scheduler and active queue management algorithm,'' IETF RFC 8290, Jan. 2018.
+\bibitem{hoiland2018cake} T. H\o{}iland-J\o{}rgensen, D. T\"aht, and J. Morton, ``Piece of CAKE: A comprehensive queue management solution for home gateways,'' in \emph{Proc. IEEE LANMAN}, 2018.
+\end{thebibliography}
+
+\end{document}

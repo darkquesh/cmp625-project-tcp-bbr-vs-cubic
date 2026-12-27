@@ -1,0 +1,3 @@
+# Core runner, telemetry, metrics, and tests use only the Python stdlib.
+# Install matplotlib only when generating PNG figures (--mode plot).
+matplotlib>=3.8

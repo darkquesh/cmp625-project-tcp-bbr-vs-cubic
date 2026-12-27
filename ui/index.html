@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CMP625 — LEO Satellite TCP Coexistence Atlas</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=Source+Serif+4:ital,opsz,wght@1,8..60,400;1,8..60,500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Persistent Left Control Rail -->
+    <aside class="control-rail" id="controlRail" aria-label="Simulation controls">
+      <div class="rail-header">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="14" cy="14" r="9.5" stroke-opacity="0.6"/>
+            <line x1="14" y1="1.5" x2="14" y2="26.5"/>
+            <line x1="1.5" y1="14" x2="26.5" y2="14"/>
+            <circle cx="14" cy="14" r="2.8" fill="#ff4d2e" stroke="#ff4d2e"/>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <span class="brand-name">CMP625 Atlas</span>
+          <span class="brand-sub">BBRv1 vs. CUBIC · LEO</span>
+        </div>
+        <button class="icon-btn mobile-only" id="btnCloseRail" aria-label="Close controls">
+          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7">
+            <path d="M5 5l10 10M15 5L5 15"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="rail-scroll">
+        <div class="control-group">
+          <label class="group-label" for="selectChannel">Channel Profile</label>
+          <select id="selectChannel" class="field-select">
+            <option value="static_clean">Static clean (35 ms, 0%)</option>
+            <option value="delay_only">Delay only (drift + 15 s steps)</option>
+            <option value="loss_002">Loss only (35 ms, 0.02%)</option>
+            <option value="delay_loss_002" selected>Delay + 0.02% forward loss</option>
+            <option value="delay_loss_050">Delay + 0.5% stress loss</option>
+          </select>
+          <p class="group-hint" id="channelHint">Orbital sine drift ±5 ms + ±15 ms RTT handover steps every 15 s; loss below CUBIC's 0.026% limit.</p>
+        </div>
+
+        <div class="control-group">
+          <span class="group-label">Queue Policy (Toll Booth)</span>
+          <div class="option-stack" id="queueOptions" role="radiogroup" aria-label="Queue policy">
+            <button type="button" class="option-btn" data-queue="bfifo_half_bdp" role="radio" aria-checked="false">
+              <span class="opt-name">bfifo · 0.5× BDP</span>
+              <span class="opt-meta">109 KB</span>
+            </button>
+            <button type="button" class="option-btn" data-queue="bfifo_1bdp" role="radio" aria-checked="false">
+              <span class="opt-name">bfifo · 1× BDP</span>
+              <span class="opt-meta">219 KB</span>
+            </button>
+            <button type="button" class="option-btn" data-queue="pfifo_1000" role="radio" aria-checked="false">
+              <span class="opt-name">pfifo · 1000 pkts</span>
+              <span class="opt-meta">240 ms</span>
+            </button>
+            <button type="button" class="option-btn is-active" data-queue="fq_codel" role="radio" aria-checked="true">
+              <span class="opt-name">HTB + FQ-CoDel</span>
+              <span class="opt-meta">5 / 100 ms</span>
+            </button>
+            <button type="button" class="option-btn" data-queue="cake_flows_100ms" role="radio" aria-checked="false">
+              <span class="opt-name">CAKE · 50 mbit</span>
+              <span class="opt-meta">flows</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="control-group" id="cakeTuningGroup" hidden>
+          <span class="group-label">CAKE Tuning</span>
+          <div class="segmented-row">
+            <button type="button" class="seg-btn is-active" data-cake-rtt="100">rtt 100 ms</button>
+            <button type="button" class="seg-btn" data-cake-rtt="35">rtt 35 ms</button>
+          </div>
+          <div class="segmented-row" style="margin-top:6px">
+            <button type="button" class="seg-btn is-active" data-cake-iso="flows">flows</button>
+            <button type="button" class="seg-btn" data-cake-iso="triple-isolate">triple-isolate</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="group-label">Traffic Pair</span>
+          <div class="segmented-row three" id="trafficOptions" role="radiogroup" aria-label="Traffic pair">
+            <button type="button" class="seg-btn is-active" data-traffic="cubic_bbr" role="radio" aria-checked="true">C + B</button>
+            <button type="button" class="seg-btn" data-traffic="cubic_cubic" role="radio" aria-checked="false">C + C</button>
+            <button type="button" class="seg-btn" data-traffic="bbr_bbr" role="radio" aria-checked="false">B + B</button>
+          </div>
+          <label class="toggle-row" for="toggleStagger">
+            <span>Stagger Flow 2 join (t = 20 s)</span>
+            <input type="checkbox" id="toggleStagger">
+            <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+          </label>
+        </div>
+
+        <div class="control-group">
+          <div class="slider-head">
+            <label class="group-label" for="speedRange" style="margin:0">Time Speed</label>
+            <span class="tabular-mono" id="speedValue">1.5×</span>
+          </div>
+          <input type="range" id="speedRange" class="field-range" min="0.5" max="4" step="0.5" value="1.5">
+        </div>
+
+        <div class="control-group">
+          <span class="group-label">Magnitude Legend</span>
+          <ul class="legend-list">
+            <li><span class="legend-dot dot-cubic"></span><span id="legendF1">Flow 1 · CUBIC (1500 B)</span></li>
+            <li><span class="legend-dot dot-bbr"></span><span id="legendF2">Flow 2 · BBRv1 (1500 B)</span></li>
+            <li><span class="legend-dot dot-probe"></span><span>Probe · 20 Hz UDP (64 B)</span></li>
+            <li><span class="legend-dot dot-ack"></span><span>Reverse ACK (0% loss)</span></li>
+            <li><span class="legend-dot dot-drop"></span><span>Dropped / Queue Overflow</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="rail-footer">
+        <div class="shortcut-line">
+          <kbd>Space</kbd> Play · <kbd>H</kbd> Handover · <kbd>R</kbd> Reset
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Working Field -->
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-only" id="btnOpenRail" aria-label="Open controls">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7">
+              <path d="M3 5h14M3 10h14M3 15h14"/>
+            </svg>
+          </button>
+          <div class="title-wrap">
+            <h1 class="page-title">LEO TCP Queue Atlas</h1>
+            <span class="source-badge is-sim" id="dataSourceBadge" title="Clear separation between modeled simulation and real Mininet data">
+              <span class="badge-dot"></span>
+              <span id="dataSourceLabel">Modeled Simulation</span>
+            </span>
+          </div>
+        </div>
+
+        <nav class="tab-bar" role="tablist" aria-label="Workspace views">
+          <button class="tab-btn is-active" role="tab" aria-selected="true" data-tab="atlas">Live Atlas</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="compare">Compare</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="data">Real Data</button>
+          <button class="tab-btn" role="tab" aria-selected="false" data-tab="tc">tc Plan</button>
+          <span class="tab-indicator" id="tabIndicator" aria-hidden="true"></span>
+        </nav>
+
+        <div class="topbar-actions">
+          <button type="button" class="action-btn ghost" id="btnHandover" title="Trigger immediate 15 s handover step (H)">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6">
+              <circle cx="10" cy="10" r="6.5" stroke-dasharray="3 2.5"/>
+              <circle cx="10" cy="10" r="2" fill="currentColor"/>
+            </svg>
+            <span>Handover</span>
+          </button>
+          <button type="button" class="action-btn ghost" id="btnReset" title="Reset run clock (R)" aria-label="Reset simulation">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M4.5 10a5.5 5.5 0 1 0 1.6-3.9L4.5 7.7"/>
+              <path d="M4.5 4.2v3.5H8"/>
+            </svg>
+          </button>
+          <button type="button" class="action-btn primary is-running" id="btnPlayPause" aria-label="Pause simulation">
+            <span class="play-chip" aria-hidden="true"></span>
+            <span id="playLabel">Pause</span>
+            <span class="clock-readout tabular-mono" id="clockReadout">0.0 s</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- VIEW 1: LIVE ATLAS -->
+      <main class="view-pane is-active" id="view-atlas" role="tabpanel">
+        <!-- Commanding Signature Move: Star Atlas Orbital Dumbbell Plate -->
+        <section class="plate-shell" aria-label="Interactive dumbbell network topology">
+          <div class="plate-meta">
+            <div class="plate-heading">
+              <span class="plate-italic">Decoupled Dumbbell Topology</span>
+              <span class="plate-sep" aria-hidden="true">·</span>
+              <span class="plate-sub" id="plateStatusText">S1 Toll Booth (50 Mbps · FQ-CoDel) separated from S2 netem Highway</span>
+            </div>
+            <div class="plate-event" id="eventBanner" aria-live="polite">
+              <span id="eventText">Click any host or switch to inspect live socket / queue state</span>
+            </div>
+          </div>
+
+          <div class="canvas-wrap" id="dumbbellWrap">
+            <canvas id="dumbbellCanvas" aria-label="Animated packet flow from H1, H2, and H3 through S1 toll booth and S2 satellite highway to H4 and H5"></canvas>
+            <div class="node-tooltip" id="nodeInspector" hidden role="region" aria-label="Selected node details">
+              <div class="inspector-head">
+                <div>
+                  <div class="inspector-title" id="inspTitle">S1 · Ingress Toll Booth</div>
+                  <div class="inspector-sub tabular-mono" id="inspSub">s1-eth1 · root shaping</div>
+                </div>
+                <button class="icon-btn" id="btnCloseInsp" aria-label="Close inspector">
+                  <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7">
+                    <path d="M5 5l10 10M15 5L5 15"/>
+                  </svg>
+                </button>
+              </div>
+              <p class="inspector-desc" id="inspDesc"></p>
+              <dl class="inspector-kv" id="inspStats"></dl>
+              <pre class="inspector-code" id="inspCmd"></pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5-Metric Tabular Telemetry Strip -->
+        <section class="metrics-strip" aria-label="Live telemetry metrics">
+          <div class="metric-cell">
+            <span class="metric-label">Jain's Fairness (J)</span>
+            <span class="metric-value tabular-mono" id="metricJ">1.000</span>
+            <span class="metric-sub tabular-mono" id="metricShare">50.0% / 50.0%</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">Excess Delay (ΔRTT p99)</span>
+            <span class="metric-value tabular-mono" id="metricDrtt">0.0 ms</span>
+            <span class="metric-sub tabular-mono" id="metricDrttMean">Mean 0.0 ms · p95 0.0 ms</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">RTT / Scheduled Orbit</span>
+            <span class="metric-value tabular-mono" id="metricRtt">35.0 ms</span>
+            <span class="metric-sub tabular-mono" id="metricBaseRtt">Base 35.0 ms · 0 ms step</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">Link Utilization</span>
+            <span class="metric-value tabular-mono" id="metricUtil">0.0%</span>
+            <span class="metric-sub tabular-mono" id="metricUtilSub">0.0 / 50 Mbps (max ~95.6%)</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">Queue Backlog &amp; Drops</span>
+            <span class="metric-value tabular-mono" id="metricBacklog">0.0 KB</span>
+            <span class="metric-sub tabular-mono" id="metricDrops">0% of 219 KB BDP · 0 drops</span>
+          </div>
+        </section>
+
+        <!-- Primary Charts Above/At the Fold -->
+        <section class="charts-grid two-col">
+          <article class="chart-plate">
+            <div class="chart-head">
+              <h2>Throughput Time Series</h2>
+              <span class="chart-meta" id="tpMeta">Fixed scale 0–50 Mbps · 25 Mbps fair share</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="chartThroughput"></canvas></div>
+          </article>
+          <article class="chart-plate">
+            <div class="chart-head">
+              <h2>RTT vs. Scheduled LEO Orbit</h2>
+              <span class="chart-meta" id="rttMeta">Dashed: empty-link orbit · Solid: probe &amp; bulk RTT</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="chartRtt"></canvas></div>
+          </article>
+        </section>
+
+        <!-- Secondary Charts Below the Fold -->
+        <section class="charts-grid two-col secondary-row">
+          <article class="chart-plate">
+            <div class="chart-head">
+              <h2>Excess Queuing Delay (ΔRTT) CDF</h2>
+              <span class="chart-meta" id="cdfMeta">20 Hz probe distribution (queue wait only)</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="chartCdf"></canvas></div>
+          </article>
+          <article class="chart-plate">
+            <div class="chart-head">
+              <h2>Toll Booth Backlog &amp; BBRv1 Model</h2>
+              <span class="chart-meta" id="backlogMeta">Queue fill vs. 219 KB BDP · ProbeRTT dips every 10 s</span>
+            </div>
+            <div class="chart-canvas-wrap"><canvas id="chartBacklog"></canvas></div>
+          </article>
+        </section>
+
+        <section class="insight-strip" id="insightStrip" aria-live="polite">
+          <div class="insight-text" id="insightText">
+            Select a queue policy or channel profile on the left to observe how Drop-Tail buffer depth, random-loss ceilings, and FQ-CoDel / CAKE flow isolation change fairness and latency.
+          </div>
+          <div class="conv-chip tabular-mono" id="convChip" hidden>Convergence: n/a</div>
+        </section>
+      </main>
+
+      <!-- VIEW 2: COMPARE POLICIES -->
+      <main class="view-pane" id="view-compare" role="tabpanel" hidden>
+        <section class="section-intro">
+          <div>
+            <h2 class="view-heading">Queue Policy Comparison</h2>
+            <p class="view-desc" id="compareDesc">Fixed-scale modeled steady-state estimates for the active channel profile (<span id="compareChannelName" class="tabular-mono">delay_loss_002</span>) and <code>CUBIC + BBRv1</code>. Load a real <code>summary_metrics.csv</code> in the Real Data tab to replace these with measured Mininet runs.</p>
+          </div>
+          <span class="source-badge is-sim" id="compareSourceBadge">
+            <span class="badge-dot"></span>
+            <span id="compareSourceLabel">Modeled Reference</span>
+          </span>
+        </section>
+
+        <section class="charts-grid two-col">
+          <article class="chart-plate tall">
+            <div class="chart-head">
+              <h2>Fairness &amp; Flow Share (CUBIC vs. BBRv1)</h2>
+              <span class="chart-meta">Fixed 0–50 Mbps · shows 80/20 still gives J ≈ 0.74</span>
+            </div>
+            <div class="chart-canvas-wrap tall"><canvas id="chartCompareShare"></canvas></div>
+          </article>
+          <article class="chart-plate tall">
+            <div class="chart-head">
+              <h2>Tail Excess Latency (ΔRTT p95 &amp; p99)</h2>
+              <span class="chart-meta">Fixed 0–250 ms · probe express-lane vs. FIFO wait</span>
+            </div>
+            <div class="chart-canvas-wrap tall"><canvas id="chartCompareLatency"></canvas></div>
+          </article>
+        </section>
+
+        <section class="table-plate">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Queue Policy</th>
+                <th>Buffer / Timer</th>
+                <th class="num">CUBIC (Mbps)</th>
+                <th class="num">BBRv1 (Mbps)</th>
+                <th class="num">Share (%)</th>
+                <th class="num">Jain's J</th>
+                <th class="num">ΔRTT p99</th>
+                <th>Key Takeaway</th>
+              </tr>
+            </thead>
+            <tbody id="compareTableBody"></tbody>
+          </table>
+        </section>
+      </main>
+
+      <!-- VIEW 3: REAL DATA LOADER -->
+      <main class="view-pane" id="view-data" role="tabpanel" hidden>
+        <section class="section-intro">
+          <div>
+            <h2 class="view-heading">Real Mininet Results Loader</h2>
+            <p class="view-desc">Once you collect Linux runs with <code>python3 run_experiment.py --mode primary</code>, drop any combination of output files here to inspect measured traces inside this exact interface.</p>
+          </div>
+          <button type="button" class="action-btn ghost" id="btnClearLoaded" hidden>Clear Loaded Data</button>
+        </section>
+
+        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Drop Mininet CSV or JSON result files here or click to browse">
+          <input type="file" id="fileInput" multiple accept=".csv,.json" hidden>
+          <svg viewBox="0 0 28 28" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M14 19V5M9 10l5-5 5 5"/>
+            <path d="M5 19v3a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/>
+          </svg>
+          <p class="drop-title">Drop Mininet CSV / JSON files or click to select</p>
+          <p class="drop-hint">Accepts <code>summary_metrics.csv</code>, <code>probe.csv</code>, <code>iperf3_flow1.json</code>, <code>iperf3_flow2.json</code>, <code>qdisc_stats.csv</code>, and <code>delay_schedule.csv</code></p>
+        </div>
+
+        <div class="loaded-status" id="loadedStatus" hidden></div>
+
+        <section class="charts-grid two-col" id="loadedCharts" hidden>
+          <article class="chart-plate tall">
+            <div class="chart-head">
+              <h2>Measured Throughput (iperf3 JSON)</h2>
+              <span class="chart-meta" id="loadedTpMeta">—</span>
+            </div>
+            <div class="chart-canvas-wrap tall"><canvas id="chartLoadedTp"></canvas></div>
+          </article>
+          <article class="chart-plate tall">
+            <div class="chart-head">
+              <h2>Measured Probe RTT &amp; ΔRTT</h2>
+              <span class="chart-meta" id="loadedRttMeta">—</span>
+            </div>
+            <div class="chart-canvas-wrap tall"><canvas id="chartLoadedRtt"></canvas></div>
+          </article>
+        </section>
+
+        <section class="table-plate" id="loadedSummaryWrap" hidden>
+          <div class="table-head-bar">
+            <h3>Loaded summary_metrics.csv</h3>
+            <span class="tabular-mono" id="loadedRowCount">0 rows</span>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Suite</th>
+                  <th>Channel</th>
+                  <th>Queue</th>
+                  <th>Traffic</th>
+                  <th class="num">F1 / F2 (Mbps)</th>
+                  <th class="num">Share (%)</th>
+                  <th class="num">J</th>
+                  <th class="num">ΔRTT p99</th>
+                  <th class="num">Util (%)</th>
+                  <th class="num">Retrans (%)</th>
+                </tr>
+              </thead>
+              <tbody id="loadedSummaryBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="empty-guide" id="emptyDataGuide">
+          <h3>No Linux/Mininet runs loaded yet</h3>
+          <p>This machine is currently running on Windows without WSL2/Docker, so the Live Atlas runs a clearly labeled modeled simulation built from your real <code>delay_only.csv</code> schedule and Mathis equations. To capture real kernel traces later:</p>
+          <pre class="code-block">docker build -t cmp625-leo .
+docker run --rm -it --privileged -v "$(pwd)/results:/workspace/results" cmp625-leo
+python3 run_experiment.py --mode single --channel delay_loss_002 --queue fq_codel --traffic cubic_bbr --duration 15
+python3 run_experiment.py --mode analyze --results-dir results --out-dir results</pre>
+        </section>
+      </main>
+
+      <!-- VIEW 4: EXACT TC COMMANDS -->
+      <main class="view-pane" id="view-tc" role="tabpanel" hidden>
+        <section class="section-intro">
+          <div>
+            <h2 class="view-heading">Generated Linux tc &amp; sysctl Plan</h2>
+            <p class="view-desc">Matches <code>src/cmp625_leo/tc_commands.py</code> line-for-line for the active configuration on the left rail. Switch queue policy or channel profile to see the exact shell commands update live.</p>
+          </div>
+          <button type="button" class="action-btn primary" id="btnCopyTc">
+            <span>Copy Script</span>
+          </button>
+        </section>
+        <section class="tc-panel">
+          <pre class="code-block tc-output" id="tcPlanOutput"></pre>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="sim.js"></script>
+  <script src="canvas.js"></script>
+  <script src="charts.js"></script>
+  <script src="loader.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
