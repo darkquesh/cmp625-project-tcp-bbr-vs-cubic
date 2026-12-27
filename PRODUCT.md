@@ -38,11 +38,13 @@ Unlike generic networking slide diagrams, this interactive visualizer pairs the 
 - Zero build step; all core logic works directly from static files (`ui/index.html`, `ui/styles.css`, `ui/app.js`, etc.).
 
 ## Evidence on Hand
-- [docs/CMP625_Project_Proposal_Report.tex](docs/CMP625_Project_Proposal_Report.tex) — full proposal specification and citations.
+- [docs/proposal/CMP625_Project_Proposal_Report.tex](docs/proposal/CMP625_Project_Proposal_Report.tex) and [docs/proposal/CMP625_Project_Proposal.pdf](docs/proposal/CMP625_Project_Proposal.pdf) — full proposal specification and citations.
+- [docs/final_report/CMP625_Final_Report_IEEE.tex](docs/final_report/CMP625_Final_Report_IEEE.tex) and [docs/final_report/CMP625_Final_Report_IEEE.pdf](docs/final_report/CMP625_Final_Report_IEEE.pdf) — IEEE final report with verified real WSL2 results.
 - [src/cmp625_leo/](src/cmp625_leo/) — implemented Mininet/Python harness, exact constants (`config.py`), delay math (`channel.py`), `tc` commands (`tc_commands.py`), and metrics (`metrics.py`).
-- [results/dry_run/delay_schedules/](results/dry_run/delay_schedules/) — generated deterministic CSV delay schedules (`static_clean.csv`, `delay_only.csv`, etc.).
-- [results/dry_run/tc_plans/](results/dry_run/tc_plans/) — generated exact Linux `tc` command plans.
-- **Not on hand yet:** Real measured Linux/Mininet CSV/JSON result runs (must be clearly marked as absent/uploadable, never fabricated).
+- [results/wsl_smoke/](results/wsl_smoke/) — verified 15 s WSL2 Linux `6.18.58.1` smoke test.
+- [results/real_1seed/](results/real_1seed/) — completed 85-run WSL2 dataset (`5` baselines, `60` primary, `20` staggered, `summary_metrics.csv`, and PNG figures).
+- [results/dry_run/delay_schedules/](results/dry_run/delay_schedules/) & [results/dry_run/tc_plans/](results/dry_run/tc_plans/) — generated deterministic CSV delay schedules and exact Linux `tc` command plans.
+- **Not on hand yet:** Real `CAKE` measurements (absent in stock WSL2 kernel `# CONFIG_NET_SCH_CAKE is not set`) and multi-seed saturated-buffer sweeps.
 
 ## Product Principles
 1. **Explain visually in seconds:** A viewer in the back of a classroom immediately sees CUBIC vs. BBRv1 flows colliding at the toll booth, waiting in either one FIFO line or separate AQM lanes, and crossing the shifting satellite highway.

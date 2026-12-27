@@ -1,8 +1,8 @@
 # CMP625: TCP BBRv1 vs. CUBIC over Dynamic LEO Satellite Links
 
-Modular Mininet + Linux `tc` testbed, interactive browser visualizer, and step-by-step guide matching [docs/CMP625_Project_Proposal_Report.tex](docs/CMP625_Project_Proposal_Report.tex).
+Modular Mininet + Linux `tc` testbed, interactive browser visualizer, IEEE final report ([PDF](docs/final_report/CMP625_Final_Report_IEEE.pdf) · [LaTeX](docs/final_report/CMP625_Final_Report_IEEE.tex)), [presentation slides](docs/slides/CMP625_N24120203_Eren_Karadag_TCP_Coexistence_in_LEO_Networks.pptx), and step-by-step guide matching [docs/proposal/CMP625_Project_Proposal_Report.tex](docs/proposal/CMP625_Project_Proposal_Report.tex).
 
-> **Windows vs. Linux Status:** On a Windows machine without WSL2 or Docker, real Mininet/`tc` packets cannot run natively. Everything else—configuration, exact `tc` command generation, delay schedules, UDP probe round-trip, log parsers, metrics math, dry-run planning, unit tests, and the interactive visualizer—works directly on Windows. Use Section 6 to collect real Linux kernel measurements on WSL2, Docker, or an Ubuntu VM.
+> **Current Status (Completed 85-Run WSL2 Dataset):** All **15/15 unit tests** pass, the 375-run dry-run plan is verified, and **85 real `60 s` runs** (`seed = 101`) have been collected under **WSL2 Linux `6.18.58.1-microsoft-standard-WSL2`** (`results/real_1seed/`): `5` unloaded baselines, `60` primary runs, and `20` staggered convergence runs across `bfifo_half_bdp`, `bfifo_1bdp`, `pfifo_1000`, and `fq_codel`. Stock WSL2 omits `sch_cake` (`# CONFIG_NET_SCH_CAKE is not set`), so `runner.py` auto-detects and skips `cake` configs cleanly (run CAKE on a native Ubuntu VM or custom WSL2 kernel). See Section 2 for headline measured findings.
 
 ---
 
@@ -154,6 +154,23 @@ The core harness uses **Python standard library only** (no mandatory third-party
   - Jain's index (`40/10` → `0.7353`, `80% / 20%`), convergence time, $\Delta\text{RTT}$, synthetic end-to-end `analyze_results_dir`, and dry-run plan generation.
 - `python run_experiment.py --mode dry-run --out-dir results` generated **375 total run specs (~6.67 h wall time across all 4 suites)**, **5 delay schedule CSVs**, and **40 exact `tc` shell plans** under `results/dry_run/` (e.g., `results/dry_run/tc_plans/delay_loss_002__fq_codel.sh` and `results/dry_run/tc_plans/delay_loss_050__cake_flows_35ms.sh`).
 
+### Step 7 — Real WSL2 Measured Results (`results/real_1seed/`, 85 Runs, Seed 101)
+Executed on `Linux 6.18.58.1-microsoft-standard-WSL2`, `iproute2-6.19.0`, `iperf 3.20`, `tcp_ecn = 2`, `netem seed` enabled (`sch_cake` auto-skipped since `# CONFIG_NET_SCH_CAKE is not set`). Full data lives in [results/real_1seed/summary/summary_metrics.csv](results/real_1seed/summary/summary_metrics.csv) and [results/real_1seed/figures/](results/real_1seed/figures/).
+
+| Channel (`CUBIC + BBRv1`) | Drop-Tail `J` | `FQ-CoDel` `J` | Drop-Tail `ΔRTT p99` | `FQ-CoDel` `ΔRTT p99` | Reordering (`reord_seen`) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `static_clean` (`35 ms`, `0%`) | `0.759–0.795` | **`0.999`** | `4.47–4.97 ms` | **`0.24 ms`** | `0` |
+| `delay_only` (drift + `15 s` steps, `0%`) | `0.751` | **`0.980`** | `9.64–9.82 ms` | **`0.34 ms`** | `82–95` |
+| `loss_002` (`35 ms`, `0.02%`) | `0.980–0.991` | **`0.997`** | `2.86–3.21 ms` | **`0.24 ms`** | `0–1` |
+| `delay_loss_002` (both, `0.02%`) | `0.998–1.000` | **`1.000`** | `3.22–3.56 ms` | **`0.30 ms`** | `86–105` |
+| `delay_loss_050` (both, `0.5%` stress) | `0.663–0.685` | `0.686` | `2.90–3.04 ms` | **`0.31 ms`** | `9–104` |
+
+**Headline takeaways:**
+- **`FQ-CoDel` wins on clean/low-loss links:** `J = 0.980–1.000`, probe `ΔRTT p99 ≤ 0.34 ms` (**`9–29×` lower** than Drop-Tail across all 5 channels, including `delay_loss_050`), and **`2.0 s`** staggered convergence on `static_clean` and `loss_002` (vs. **`30.0–38.5 s`** Drop-Tail — `15–19×` faster).
+- **Mathis ceiling confirmed at `0.5%` loss:** CUBIC stalled at **`5.67–6.50 Mbps`** across *every* queue (even `FQ-CoDel`). Homogeneous `cubic_cubic` collapsed to **`24.8–25.7%`** utilization (~`12.6 Mbps`), whereas `bbr_bbr` kept **`82.3–83.1%`** (~`41.4 Mbps`).
+- **Downward handovers reorder packets:** Static links saw `0–1` reordering events, while dynamic schedules jumped to **`82–105`** after the `t = 30 s` `−30 ms` RTT downward step (newer packets overtake older ones inside `netem`).
+- **Unsaturated Drop-Tail queues:** All Drop-Tail runs recorded **`0` queue drops** and `23–76 KB` max backlog (endpoint socket buffers/pacing capped growth before `pfifo_1000` could fill to `240 ms`). Also, Linux `htb` on `veth` shapes L3 frames (`1500 B`), allowing goodput up to `1448 / 1500 = 96.53%`.
+
 ---
 
 ## 3. Interactive Visualizer (`ui/index.html`)
@@ -183,9 +200,19 @@ Open [ui/index.html](ui/index.html) directly in any browser (no Node or build st
 ```text
 project/
 ├── docs/
-│   ├── CMP625_Project_Proposal_Report.tex   # Proposal LaTeX source
-│   ├── CMP625_Project_Proposal.pdf          # Compiled proposal PDF
-│   └── slides_prompt.md                     # Presentation outline prompt
+│   ├── final_report/
+│   │   ├── CMP625_Final_Report_IEEE.pdf         # Compiled IEEE final report PDF
+│   │   └── CMP625_Final_Report_IEEE.tex         # IEEE two-column final report (with real 85-run data)
+│   ├── proposal/
+│   │   ├── CMP625_Project_Proposal.pdf          # Compiled proposal PDF
+│   │   └── CMP625_Project_Proposal_Report.tex   # Proposal LaTeX source
+│   ├── prompts/
+│   │   └── slides_prompt_revised.md             # 12-slide final presentation prompt
+│   └── slides/
+│       └── CMP625_N24120203_Eren_Karadag_TCP_Coexistence_in_LEO_Networks.pptx  # Final presentation deck
+├── results/
+│   ├── wsl_smoke/                           # Verified 15 s WSL2 smoke test (tracked)
+│   └── real_1seed/                          # Completed 85-run WSL2 dataset + PNG figures (tracked)
 ├── src/cmp625_leo/
 │   ├── __init__.py
 │   ├── config.py                            # Constants, profiles, matrix builders
@@ -231,6 +258,8 @@ python run_experiment.py --mode dry-run --out-dir results
 ## 6. Run Real Experiments on Linux (WSL2, Linux VM, or Privileged Docker)
 
 Mininet and `tc` require a Linux kernel with `tcp_bbr`, `sch_htb`, `sch_fq_codel`, `sch_cake`, and `sch_netem`.
+
+> **WSL2 Note on `CAKE`:** Stock Microsoft WSL2 kernels omit `sch_cake` (`# CONFIG_NET_SCH_CAKE is not set`). `runner.py` automatically detects this and skips `cake` runs cleanly so sweeps finish without crashing. Docker running inside WSL2 shares the same WSL2 kernel—use a native Ubuntu VM or custom WSL2 kernel if you want real `CAKE` measurements.
 
 ### Option A: Privileged Docker container (on a Linux / WSL2 Docker host)
 ```bash
