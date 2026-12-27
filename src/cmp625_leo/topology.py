@@ -76,6 +76,32 @@ def detect_netem_seed_support() -> bool:
         return False
 
 
+def detect_cake_support() -> bool:
+    """Return True if the running Linux kernel exposes the `sch_cake` qdisc."""
+    try:
+        res = subprocess.run(
+            ["modprobe", "-q", "sch_cake"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0:
+            return True
+    except OSError:
+        pass
+    # Fallback check in /proc/config.gz (covers built-in =y kernels without module files)
+    try:
+        res = subprocess.run(
+            ["zgrep", "-q", "CONFIG_NET_SCH_CAKE=y", "/proc/config.gz"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return res.returncode == 0
+    except OSError:
+        return False
+
+
 def create_dumbbell_network():
     """Create and start the Mininet dumbbell topology (Linux + root required)."""
     try:

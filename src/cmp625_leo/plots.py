@@ -130,10 +130,12 @@ def plot_drtt_cdfs(results_dir: Path, channel_name: str, out_path: Path) -> Path
             samples[meta["queue"]["name"]].extend(drtts)
 
     fig, ax = plt.subplots(figsize=(7.5, 4.2))
+    plotted = False
     for q_name in QUEUE_POLICIES.keys():
         vals = sorted(samples.get(q_name, []))
         if not vals:
             continue
+        plotted = True
         n = len(vals)
         ys = [(i + 1) / n for i in range(n)]
         ax.plot(vals, ys, label=q_name, linewidth=1.8)
@@ -142,7 +144,8 @@ def plot_drtt_cdfs(results_dir: Path, channel_name: str, out_path: Path) -> Path
     ax.set_ylabel("CDF")
     ax.set_title(f"Interactive Probe ΔRTT CDF — CUBIC+BBRv1 ({channel_name})")
     ax.grid(True, alpha=0.3)
-    ax.legend()
+    if plotted:
+        ax.legend()
     fig.tight_layout()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=200)

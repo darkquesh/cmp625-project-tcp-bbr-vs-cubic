@@ -43,6 +43,7 @@ from .topology import (
     IF_REVERSE_NETEM,
     apply_queue_and_channel,
     create_dumbbell_network,
+    detect_cake_support,
     detect_netem_seed_support,
     update_netem_delay,
 )
@@ -81,6 +82,7 @@ def collect_env_manifest(out_dir: Path) -> Dict[str, Any]:
         "tcp_available_congestion_control": available_cc or "unknown",
         "tcp_ecn": ecn_val or "unknown",
         "netem_seed_support": detect_netem_seed_support(),
+        "cake_support": detect_cake_support(),
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "env_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -402,8 +404,15 @@ def run_suite_mininet(
     out_dir.mkdir(parents=True, exist_ok=True)
     env_manifest = collect_env_manifest(out_dir)
     use_seed = bool(env_manifest.get("netem_seed_support", False))
+    has_cake = bool(env_manifest.get("cake_support", False))
     if not use_seed:
         print("[WARN] Kernel/iproute2 does not support `netem seed`; loss draws will use kernel PRNG.")
+    if not has_cake and any(s.queue.kind == "cake" for s in specs_list):
+        print("[WARN] Kernel does not include `sch_cake` (common on stock WSL2); skipping CAKE configs.")
+        specs_list = [s for s in specs_list if s.queue.kind != "cake"]
+        if not specs_list:
+            print("[INFO] Nothing left to run after skipping unavailable CAKE configs.")
+            return
 
     net = create_dumbbell_network()
     try:
